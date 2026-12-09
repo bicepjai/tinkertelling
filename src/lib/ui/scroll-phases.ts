@@ -22,7 +22,7 @@
  *     to preserve the exact `(beatIndex, phase, progress)` without skipping beats or losing Tinker.
  */
 import { clamp, lerp, smooth } from '$lib/engine';
-import { SHELL_LAYOUT, type TinkerPlace } from './deck-context.ts';
+import { SHELL_LAYOUT, UI_DEFAULTS, type MobileCardZone, type TinkerPlace } from './deck-context.ts';
 
 export const UNWIND_OVERLAP_PX = 150;
 export const TINKER_PLAY_DWELL_SEC = 1.5;
@@ -39,6 +39,8 @@ export type ScrollBeatInput = {
 	hasTinker: boolean;
 	/** Optional per-beat toggle (`true` by default; `false` skips the Beat card stop for this beat). */
 	hasCard?: boolean;
+	/** Optional per-beat maximum stage veil dim (`0..1`, defaults to `MAX_CARD_DIM = 0.64`). */
+	stageDim?: number;
 };
 
 export type BeatPhaseRow = {
@@ -46,6 +48,7 @@ export type BeatPhaseRow = {
 	index: number;
 	hasCard: boolean;
 	hasTinker: boolean;
+	maxCardDim: number;
 	startMs: number;
 	settledMs: number;
 	endMs: number;
@@ -83,7 +86,7 @@ export type EvaluatedScrollState = {
 	beatId: string;
 	phase: PhaseKind;
 	timelineMs: number;
-	/** Pure CSS `.stage-veil` opacity (`0..0.54`) — never mutates `Shape` opacity. */
+	/** Pure CSS `.stage-veil` opacity (`0..0.64` default, or `0..customStageDim`) — never mutates `Shape` opacity. */
 	stageDim: number;
 	/** Vertical Beat card offset in `vh` (`0` = centered, negative = scrolling off top, positive = rising from bottom), or `null` when off-screen. */
 	cardOffsetVh: number | null;
@@ -163,6 +166,7 @@ export function buildScrollPhaseTable(
 			index: i,
 			hasCard,
 			hasTinker: b.hasTinker,
+			maxCardDim: clamp(b.stageDim ?? MAX_CARD_DIM, 0, 1),
 			startMs: b.startMs,
 			settledMs: b.settledMs,
 			endMs: b.endMs,
@@ -262,7 +266,7 @@ export function evaluateScrollPhase(
 			subProgress = exitFrac;
 			cardOffsetVh = lerp(0, -108, exitFrac);
 			cardOpacity = exitFrac < 0.72 ? 1 : 1 - smooth((exitFrac - 0.72) / 0.28);
-			stageDim = MAX_CARD_DIM * (1 - smooth(clamp((exitFrac - 0.35) / 0.65, 0, 1)));
+			stageDim = row.maxCardDim * (1 - smooth(clamp((exitFrac - 0.35) / 0.65, 0, 1)));
 		} else {
 			if (y <= row.cardCenterY) {
 				const enterFrac = clamp(
@@ -273,7 +277,7 @@ export function evaluateScrollPhase(
 				subProgress = enterFrac * 0.5;
 				cardOffsetVh = lerp(82, 0, smooth(enterFrac));
 				cardOpacity = smooth(clamp(enterFrac / 0.45, 0, 1));
-				stageDim = MAX_CARD_DIM * smooth(enterFrac);
+				stageDim = row.maxCardDim * smooth(enterFrac);
 			} else {
 				const exitFrac = clamp(
 					(y - row.cardCenterY) / Math.max(1, row.cardEndY - row.cardCenterY),
@@ -283,7 +287,7 @@ export function evaluateScrollPhase(
 				subProgress = 0.5 + exitFrac * 0.5;
 				cardOffsetVh = lerp(0, -108, exitFrac);
 				cardOpacity = exitFrac < 0.72 ? 1 : 1 - smooth((exitFrac - 0.72) / 0.28);
-				stageDim = MAX_CARD_DIM * (1 - smooth(clamp((exitFrac - 0.35) / 0.65, 0, 1)));
+				stageDim = row.maxCardDim * (1 - smooth(clamp((exitFrac - 0.35) / 0.65, 0, 1)));
 			}
 
 			// Downward overlapping `150px` unwind from Beat `idx - 1`'s Tinker phase
@@ -506,24 +510,43 @@ export function stepPhaseStopScrollY(
 }
 
 /**
- * Returns the pixel bounding box `{ left, top, right, bottom }` reserved by the centered
- * bottom Tinker strip at `(viewportW, viewportH, controlCount, hasPrompt)` — used by `npm test`
- * to enforce non-overlap with targets at Desktop (`1280x720`) and Mobile (`390x844`).
+ * Returns the pixel bounding box `{ left, top, right, bottom }` reserved by the Tinker card
+ * at `(viewportW, viewportH, place, controlCount, hasPrompt, hasWideSelect, mobilePlace)` —
+ * used by `npm test` to enforce non-overlap with targets at Desktop (`1280x720`) and Mobile (`390x844`).
  */
 export function tinkerReservedRectPx(
 	viewportW: number,
 	viewportH: number,
-	place: TinkerPlace = 'bottom-right',
+	place: TinkerPlace = UI_DEFAULTS.tinkerPlace,
 	controlCount = 2,
 	hasPrompt = true,
-	hasWideSelect = false
+	hasWideSelect = false,
+	mobilePlace: MobileCardZone = UI_DEFAULTS.tinkerMobilePlace
 ): { left: number; top: number; right: number; bottom: number } {
 	const clampedControls = Math.max(1, Math.min(8, controlCount));
 	const promptPx = hasPrompt ? 28 : 0;
 
 	if (viewportW < SHELL_LAYOUT.mobileBreakPx) {
 		const bottomClear = 66;
+		const topClear = 58;
 		const stripH = 22 + promptPx + clampedControls * 34;
+		if (mobilePlace === 'top') {
+			return {
+				left: 10,
+				top: topClear,
+				right: viewportW - 10,
+				bottom: topClear + stripH
+			};
+		}
+		if (mobilePlace === 'center') {
+			const midTop = Math.round((viewportH - stripH) * 0.5);
+			return {
+				left: 10,
+				top: midTop,
+				right: viewportW - 10,
+				bottom: midTop + stripH
+			};
+		}
 		return {
 			left: 10,
 			top: viewportH - bottomClear - stripH,

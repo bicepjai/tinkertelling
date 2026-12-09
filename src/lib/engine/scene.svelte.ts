@@ -13,14 +13,15 @@
 import { createTimeline, type EasingParam, type Timeline } from 'animejs';
 import { Camera, type CameraPose } from './camera.svelte.ts';
 import { flushCompileBatch, SignalCell, withCompileBatch } from './compile-batch.svelte.ts';
-import { clamp, type Bounds3D, type CustomRoleSpec } from './math.ts';
+import { clamp, type Bounds3D, type CustomRoleSpec, type Vec3 } from './math.ts';
 import { Param } from './param.svelte.ts';
 import { smooth, type RateFunc } from './rate-functions.ts';
-import type { Shape } from './shape.svelte.ts';
+import { Shape, type RenderTier } from './shape.svelte.ts';
 import {
 	DEFAULT_RUN_TIME,
 	compileToTimeline,
 	naturalDurationSec,
+	sortSpecsByCompileOrder,
 	type AnimSpec,
 	type MotionTiming,
 	type SceneTimingDefaults
@@ -32,21 +33,19 @@ export type BeatParamBinding =
 	| {
 			param: Param;
 			discrete?: boolean;
-			/** When `true`, preserves the reader's override when jumping/entering from an earlier beat. Defaults to `false`. */
-			carryOver?: boolean;
 	  };
 
-function normalizeBeatParam(binding: BeatParamBinding): {
+export type NormalizedBeatParam = {
 	param: Param;
 	discrete: boolean;
-	carryOver: boolean;
-} {
+};
+
+function normalizeBeatParam(binding: BeatParamBinding): NormalizedBeatParam {
 	return binding instanceof Param
-		? { param: binding, discrete: binding.defaultDiscrete, carryOver: false }
+		? { param: binding, discrete: binding.defaultDiscrete }
 		: {
 				param: binding.param,
-				discrete: Boolean(binding.discrete || binding.param.defaultDiscrete),
-				carryOver: Boolean(binding.carryOver)
+				discrete: Boolean(binding.discrete || binding.param.defaultDiscrete)
 			};
 }
 
@@ -69,11 +68,11 @@ export type BeatConfig = {
 	cues?: TimelineCue[];
 };
 
-export type BeatDef = BeatConfig & {
+export type BeatDef = Omit<BeatConfig, 'params'> & {
 	id: string;
 	label: string;
 	weight: number;
-	params: BeatParamBinding[];
+	params: NormalizedBeatParam[];
 	index: number;
 	startMs: number;
 	/** Cursor timestamp right after the beat's last `play()` (before trailing `wait()`). */
@@ -97,6 +96,8 @@ export type SceneOptions = {
 	defaults?: Partial<SceneTimingDefaults>;
 	/** Optional lesson-defined named `ColorRole`s (`{ harmonic3: { dark: [r, g, b], paper?: [r, g, b] } }`). */
 	roles?: Record<string, CustomRoleSpec>;
+	/** Initial viewer fidelity tier (`'mobile' | 'desktop' | 'video'`, defaults to `'desktop'`). */
+	renderTier?: RenderTier;
 };
 
 export class Scene {
@@ -107,6 +108,7 @@ export class Scene {
 
 	readonly #shapes = new SignalCell<Shape[]>([]);
 	readonly #beats = new SignalCell<BeatDef[]>([]);
+	readonly #renderTier = new SignalCell<RenderTier>('desktop');
 	get shapes(): Shape[] {
 		return this.#shapes.value;
 	}
@@ -119,11 +121,19 @@ export class Scene {
 	set beats(v: BeatDef[]) {
 		this.#beats.value = v;
 	}
-	readonly #idleHandlers: ((wallTimeSec: number, dtSec: number) => void)[] = [];
+	get renderTier(): RenderTier {
+		return this.#renderTier.value;
+	}
+	/** Updates active viewer `RenderTier` (`'mobile' | 'desktop' | 'video'`). */
+	setRenderTier(tier: RenderTier): this {
+		this.#renderTier.value = tier;
+		return this;
+	}
+	readonly #idleHandlers: ((beatIdleSec: number, dtSec: number) => void)[] = [];
 
 	/** Reactive timeline state read by UI components. */
 	currentTimeMs = $state(0);
-	wallTimeSec = $state(0);
+	beatIdleSec = $state(0);
 	durationMs = $state(1000);
 	activeBeatIndex = $state(0);
 
@@ -138,7 +148,7 @@ export class Scene {
 	#compiledStateAtMs: number | null = null;
 	#compiledMinDirtyMs = Infinity;
 	#activeParamBeatIndex: number | null = null;
-	#playPreStepScale: Map<Shape, number> | null = null;
+	#playPreStepShifts: Map<Shape, Vec3> | null = null;
 
 	constructor(options: SceneOptions) {
 		this.title = options.title;
@@ -152,6 +162,9 @@ export class Scene {
 			ease: options.defaults?.ease ?? smooth
 		};
 		this.roles = options.roles ?? {};
+		if (options.renderTier) {
+			this.#renderTier.value = options.renderTier;
+		}
 		this.#timeline = createTimeline({ autoplay: false });
 	}
 
@@ -198,10 +211,20 @@ export class Scene {
 
 	#prepareCompileAt = (ms: number): void => {
 		if (this.#compiledStateAtMs === ms && ms < this.#compiledMinDirtyMs) {
+			const sec = ms / 1000;
+			for (const shape of this.shapes) {
+				shape.runUpdaters(sec, 0);
+			}
 			return;
 		}
 		if (this.#timeline.duration > 0) {
-			this.#timeline.reset();
+			if (
+				this.#compiledStateAtMs === null ||
+				ms < this.#compiledStateAtMs ||
+				ms >= this.#compiledMinDirtyMs
+			) {
+				this.#timeline.reset();
+			}
 			if (ms > 0) {
 				this.#timeline.seek(ms, true);
 			}
@@ -244,6 +267,9 @@ export class Scene {
 
 	add(...items: Shape[]): this {
 		this.#assertUnbuilt('add');
+		for (const item of items) {
+			item.sceneRef = this;
+		}
 		withCompileBatch(() => {
 			this.shapes = [...this.shapes, ...items];
 		});
@@ -258,25 +284,6 @@ export class Scene {
 
 	get hasIdleHandlers(): boolean {
 		return this.#idleHandlers.length > 0;
-	}
-
-	/** Resets ambient idle state cleanly and re-aligns timeline properties at `currentTimeMs`. */
-	resetIdle(): void {
-		this.#beatIdleSec = 0;
-		this.#lastWallSec = null;
-		this.wallTimeSec = 0;
-		for (const shape of this.shapes) {
-			for (const node of shape.family()) {
-				node.idleRotAngle = 0;
-			}
-		}
-		for (const fn of this.#idleHandlers) {
-			fn(0, 0);
-		}
-		if (this.#built && this.#lastSeekMs >= 0 && this.#idleHandlers.length > 0) {
-			this.#timeline.reset();
-			this.#timeline.seek(this.#lastSeekMs);
-		}
 	}
 
 	/** Starts a named beat `[startMs, endMs)` keyed by unique string `id`. */
@@ -299,7 +306,7 @@ export class Scene {
 					id,
 					label: config.label ?? id,
 					weight: config.weight ?? 1,
-					params: config.params ? [...config.params] : [],
+					params: config.params ? config.params.map(normalizeBeatParam) : [],
 					index,
 					startMs: this.#cursorMs,
 					settledMs: this.#cursorMs,
@@ -316,7 +323,7 @@ export class Scene {
 		if (!target) {
 			throw this.#wrapError(new Error(`Unknown beat id "${beatId}" in setBeatParams().`), beatId);
 		}
-		target.params = [...params];
+		target.params = params.map(normalizeBeatParam);
 		return this;
 	}
 
@@ -344,20 +351,15 @@ export class Scene {
 					opts.runTime ??
 					Math.max(...anims.map((a) => naturalDurationSec(a, this.defaults) + (a.delay ?? 0)));
 				let maxEnd = startMs + Math.max(16, Math.round(stepRefSec * 1000));
-				this.#compiledStateAtMs = null;
-				this.#compiledMinDirtyMs = Infinity;
 				this.#prepareCompileAt(startMs);
-				const preStepScale = new Map<Shape, number>();
+				const preStepShifts = new Map<Shape, Vec3>();
 				for (const root of this.shapes) {
 					for (const node of root.family()) {
-						preStepScale.set(node, node.scale);
+						preStepShifts.set(node, [node.shiftX, node.shiftY, node.shiftZ]);
 					}
 				}
-				this.#playPreStepScale = preStepScale;
-				const orderedAnims = [
-					...anims.filter((a) => !(a.kind === 'tween' && a.label === 'frameCamera')),
-					...anims.filter((a) => a.kind === 'tween' && a.label === 'frameCamera')
-				];
+				this.#playPreStepShifts = preStepShifts;
+				const orderedAnims = sortSpecsByCompileOrder(anims);
 				try {
 					for (const anim of orderedAnims) {
 						let childSpec = anim;
@@ -383,10 +385,9 @@ export class Scene {
 						maxEnd = Math.max(maxEnd, end);
 					}
 				} finally {
-					this.#playPreStepScale = null;
+					this.#playPreStepShifts = null;
 				}
 				this.#cursorMs = maxEnd;
-				this.#compiledStateAtMs = null;
 				this.#prepareCompileAt(this.#cursorMs);
 				const currBeat = this.beats[this.beats.length - 1];
 				if (currBeat) currBeat.settledMs = maxEnd;
@@ -430,52 +431,30 @@ export class Scene {
 		targets: Shape | readonly Shape[] | Bounds3D,
 		opts: MotionTiming & { padding?: number; yaw?: number; pitch?: number } = {}
 	): AnimSpec {
-		if (Array.isArray(targets) && targets.length === 0) {
-			throw this.#wrapError(
-				new Error('frameCamera() requires at least one target Shape or a Bounds3D box.'),
-				this.#authoringBeatId
-			);
+		try {
+			this.camera.validateTargets(targets);
+		} catch (err) {
+			throw this.#wrapError(err, this.#authoringBeatId);
 		}
 		return {
 			kind: 'tween',
 			label: 'frameCamera',
 			target: this.camera,
-			props: () => {
+			compileOrder: 2,
+			props: (localStartMs: number) => {
 				const shapeList: Shape[] =
 					'min' in (targets as object)
 						? []
-						: (Array.isArray(targets) ? targets : [targets as Shape]).flatMap((t) => t.family());
-				const preStepScale = this.#playPreStepScale;
-				const savedStates = shapeList.map((s) => ({
-					s,
-					shiftX: s.shiftX,
-					shiftY: s.shiftY,
-					shiftZ: s.shiftZ,
-					scale: s.scale
-				}));
-				for (const cur of savedStates) {
-					const preScale = preStepScale?.get(cur.s);
-					if (preScale !== undefined && cur.s.scale < 0.05 && preScale >= 0.05) {
-						cur.s.scale = preScale;
-					}
-					cur.s.shiftX = 0;
-					cur.s.shiftY = 0;
-					cur.s.shiftZ = 0;
-				}
-				try {
-					return this.camera.poseForTargets(targets, {
+						: Array.isArray(targets)
+							? [...targets]
+							: [targets as Shape];
+				return Shape.withRestingTransforms(shapeList, localStartMs, this.#playPreStepShifts, () =>
+					this.camera.poseForTargets(targets, {
 						padding: opts.padding,
 						yaw: opts.yaw,
 						pitch: opts.pitch
-					});
-				} finally {
-					for (const cur of savedStates) {
-						cur.s.shiftX = cur.shiftX;
-						cur.s.shiftY = cur.shiftY;
-						cur.s.shiftZ = cur.shiftZ;
-						cur.s.scale = cur.scale;
-					}
-				}
+					})
+				);
 			},
 			...opts
 		};
@@ -559,9 +538,8 @@ export class Scene {
 
 		if (nextBeatIdx !== null) {
 			const bindings = this.beats[nextBeatIdx]?.params ?? [];
-			for (const raw of bindings) {
-				const { param, discrete, carryOver } = normalizeBeatParam(raw);
-				if (switchedDirectly && !carryOver && param.hasRawOverride) {
+			for (const { param, discrete } of bindings) {
+				if (switchedDirectly && param.hasRawOverride) {
 					param.reset();
 				}
 				activeParams.add(param);
@@ -573,8 +551,7 @@ export class Scene {
 		for (let i = 0; i < this.beats.length; i++) {
 			const bindings = this.beats[i].params;
 			if (!bindings?.length) continue;
-			for (const raw of bindings) {
-				const { param } = normalizeBeatParam(raw);
+			for (const { param } of bindings) {
 				if (activeParams.has(param)) continue;
 				param.activeDiscrete = param.defaultDiscrete;
 				if (param.hasRawOverride) {
@@ -603,12 +580,12 @@ export class Scene {
 		const prevIdx = this.activeBeatIndex;
 		const timeChanged = this.#lastSeekMs < 0 || Math.abs(ms - this.#lastSeekMs) > 1e-4;
 
-		// Active beat rule: explicit `opts.beatIndex`, else `[startMs, endMs)` (`<= durationMs` on final beat)
-		let active = 0;
+		// Active beat rule: explicit `opts.beatIndex`, else `[startMs, endMs)` (`<= durationMs` on final beat; `-1` before Beat 0)
 		const last = this.beats.length - 1;
+		let active = last >= 0 && ms < this.beats[0].startMs ? -1 : 0;
 		if (opts?.beatIndex !== undefined && last >= 0) {
 			active = clamp(opts.beatIndex, 0, last);
-		} else {
+		} else if (active >= 0) {
 			for (let i = 0; i <= last; i++) {
 				const b = this.beats[i];
 				const inSpan = i < last ? ms >= b.startMs && ms < b.endMs : ms >= b.startMs;
@@ -625,7 +602,7 @@ export class Scene {
 		if (willResetIdle) {
 			this.#beatIdleSec = 0;
 			this.#lastWallSec = null;
-			this.wallTimeSec = 0;
+			this.beatIdleSec = 0;
 			for (const shape of this.shapes) {
 				for (const node of shape.family()) {
 					node.idleRotAngle = 0;
@@ -633,18 +610,21 @@ export class Scene {
 			}
 		}
 
-		if (this.#lastSeekMs < 0 || ms < this.#lastSeekMs) {
-			this.#timeline.reset();
-		}
-		this.#timeline.seek(ms);
-		if (willResetIdle && this.#idleHandlers.length > 0) {
-			// Now that `Param`s reflect `ms`, replay `onIdle(0, 0)` and re-apply completed tweens at `ms`
-			for (const fn of this.#idleHandlers) {
-				fn(0, 0);
+		withCompileBatch(() => {
+			if (this.#lastSeekMs < 0 || ms < this.#lastSeekMs) {
+				this.#timeline.reset();
 			}
-			this.#timeline.reset();
 			this.#timeline.seek(ms);
-		}
+			if (willResetIdle && this.#idleHandlers.length > 0) {
+				// Replay `onIdle(0, 0)` with fresh `Param`s at `ms`, then re-apply completed timeline tweens
+				for (const fn of this.#idleHandlers) {
+					fn(0, 0);
+				}
+				this.#timeline.reset();
+				this.#timeline.seek(ms);
+			}
+		});
+		flushCompileBatch();
 		this.#lastSeekMs = ms;
 		this.currentTimeMs = ms;
 		this.activeBeatIndex = active;
@@ -659,7 +639,7 @@ export class Scene {
 		const dt = rawDt > 0 && rawDt < 0.25 ? rawDt : 0;
 		this.#lastWallSec = wallSec;
 		this.#beatIdleSec += dt;
-		this.wallTimeSec = this.#beatIdleSec;
+		this.beatIdleSec = this.#beatIdleSec;
 		for (const fn of this.#idleHandlers) {
 			fn(this.#beatIdleSec, dt);
 		}

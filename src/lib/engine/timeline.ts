@@ -10,7 +10,7 @@
  */
 import type { EasingParam, Timeline } from 'animejs';
 import { clamp } from './math.ts';
-import { smooth, toAnimeEase, toReturnWave, type RateFunc } from './rate-functions.ts';
+import { resolveEaseFn, smooth, toAnimeEase, toReturnWave, type RateFunc } from './rate-functions.ts';
 
 export const DEFAULT_RUN_TIME = 1.0;
 
@@ -42,13 +42,45 @@ export type TweenSpec = MotionTiming & {
 	waveFn?: RateFunc;
 	/** Set when `props` returns explicit `[from, to]` tuples already captured from an earlier prepare step. */
 	skipPrepare?: boolean;
+	/** Compile-time dependency stage (`0` = default mutations/morphs, `1` = path-endpoint readers, `2` = scene-bounds readers). */
+	compileOrder?: number;
 };
+
+/** Effective compile-time dependency stage (`0` default, taking the max across parallel child specs). */
+export function effectiveCompileOrder(spec: AnimSpec): number {
+	const own = spec.compileOrder ?? 0;
+	if (spec.kind === 'tween' || spec.animations.length === 0) return own;
+	return Math.max(own, ...spec.animations.map(effectiveCompileOrder));
+}
+
+export function sortSpecsByCompileOrder(specs: readonly AnimSpec[]): AnimSpec[] {
+	return [...specs].sort((a, b) => effectiveCompileOrder(a) - effectiveCompileOrder(b));
+}
+
+/** Guards stateful dynamic `props` closures so reusing a single `AnimSpec` across two `play()` calls throws clearly. */
+export function onceAtStart<T = Record<string, any>>(
+	label: string,
+	setup: (localStartMs: number, durationMs: number) => T
+): (localStartMs: number, durationMs: number) => T {
+	let compiled = false;
+	return (localStartMs, durationMs) => {
+		if (compiled) {
+			throw new Error(
+				`Animation "${label}" was already compiled and cannot be reused across multiple play() calls; create a fresh spec for each play().`
+			);
+		}
+		compiled = true;
+		return setup(localStartMs, durationMs);
+	};
+}
 
 export type GroupSpec = MotionTiming & {
 	kind: 'group';
 	label: string;
 	animations: AnimSpec[];
 	lagRatio: number;
+	/** Compile-time dependency stage (`0` = default mutations/morphs, `1` = path-endpoint readers, `2` = scene-bounds readers). */
+	compileOrder?: number;
 };
 
 export type AnimSpec = TweenSpec | GroupSpec;
@@ -100,12 +132,13 @@ export function compileToTimeline(
 		const minDurMs = spec.window || targetRunTimeSec !== undefined ? 4 : 16;
 		const durMs = Math.max(minDurMs, Math.round((requestedDurSec ?? defaults.runTime) * 1000));
 		const rawEase = spec.rateFunc ?? inheritedGroupEase ?? spec.defaultRateFunc ?? defaults.ease;
+		const resolvedWaveEase = spec.waveFn ? resolveEaseFn(rawEase) : null;
 		const ease: EasingParam = spec.waveFn
 			? (t: number) => {
 					if (t <= 0 || t >= 1) return 0;
 					const u =
-						typeof rawEase === 'function' && Math.abs(rawEase(1) - 1) < 1e-3
-							? rawEase(t)
+						resolvedWaveEase && Math.abs(resolvedWaveEase(1) - 1) < 1e-3
+							? resolvedWaveEase(t)
 							: t;
 					return spec.waveFn!(u);
 				}
@@ -152,16 +185,21 @@ export function compileToTimeline(
 			}
 		}
 
-		tl.add(
-			spec.target,
-			{
-				...explicitProps,
-				duration: durMs,
-				ease
-			},
-			localStartMs
-		);
-		onTweenAdded?.(localStartMs, mutatedAtStart);
+		if (Object.keys(explicitProps).length > 0) {
+			if ('isAnimated' in spec.target && 'baseValue' in explicitProps) {
+				spec.target.isAnimated = true;
+			}
+			tl.add(
+				spec.target,
+				{
+					...explicitProps,
+					duration: durMs,
+					ease
+				},
+				localStartMs
+			);
+			onTweenAdded?.(localStartMs, mutatedAtStart);
+		}
 		return localStartMs + durMs;
 	}
 
@@ -181,12 +219,7 @@ export function compileToTimeline(
 	let maxEndMs = localStartMs + Math.round(groupSpanSec * 1000);
 
 	const orderedChildren =
-		spec.lagRatio === 0
-			? [
-					...spec.animations.filter((a) => !(a.kind === 'tween' && a.label === 'frameCamera')),
-					...spec.animations.filter((a) => a.kind === 'tween' && a.label === 'frameCamera')
-				]
-			: spec.animations;
+		spec.lagRatio === 0 ? sortSpecsByCompileOrder(spec.animations) : spec.animations;
 
 	for (const child of orderedChildren) {
 		const childNatSec = naturalDurationSec(child, defaults);

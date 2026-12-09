@@ -3,7 +3,6 @@
 </svelte:head>
 
 <article class="page">
-	<p class="kicker">ABOUT TINKERTELLING</p>
 	<h1>Visual history you can scrub and tinker with.</h1>
 
 	<div class="prose">
@@ -21,10 +20,10 @@
 			</li>
 			<li>
 				<strong>One continuous visual:</strong> A single point unfolds and transforms across ideas as
-				you scroll—or as you drag the timeline scrubber along the bottom bar.
+				you scroll or scrub any frame along the timeline.
 			</li>
 			<li>
-				<strong>Live tinkering:</strong> Key parameters sit right above the scrubber so you can vary
+				<strong>Live tinkering:</strong> Key parameters stay live on the stage so you can vary
 				numbers yourself and watch what changes vs. what stays invariant.
 			</li>
 		</ul>
@@ -37,15 +36,6 @@
 		max-width: 52rem;
 		margin: 0 auto;
 		padding: 7rem 1.75rem 4rem;
-	}
-
-	.kicker {
-		font-family: var(--font-mono);
-		font-size: 0.73rem;
-		font-weight: 700;
-		letter-spacing: 0.1em;
-		color: var(--accent);
-		margin-bottom: 0.55rem;
 	}
 
 	h1 {

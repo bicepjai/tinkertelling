@@ -5,12 +5,14 @@
 	 * - Desktop: honors `place` (`'center'` default, `'left'`, `'right'`, `'top-left'`, `'top'`,
 	 *   `'top-right'`, `'bottom-left'`, `'bottom'`, `'bottom-right'`) while scrolling smoothly
 	 *   up through the pane (`translate3d(0, cardOffsetVh, 0)`) just like mobile.
-	 * - Mobile: clean centered single-column card scrolling up through the pane.
+	 * - Mobile: clean single-column card (`'bottom'` default, `'center'`, `'top'`) scrolling up through the pane.
 	 * - Re-renders centered when the reader clicks the bottom-bar `Story` icon (`storyPopoverOpen`).
 	 */
 	import { untrack, type Snippet } from 'svelte';
 	import type { TinkerControl } from '$lib/story';
 	import {
+		UI_DEFAULTS,
+		assertMaxTinkerControls,
 		getDeckContext,
 		validateUITinkerControls,
 		type BeatZone,
@@ -38,9 +40,9 @@
 
 	let {
 		id,
-		place = 'center',
-		mobilePlace = 'bottom',
-		enabled = true,
+		place = UI_DEFAULTS.cardPlace,
+		mobilePlace = UI_DEFAULTS.cardMobilePlace,
+		enabled = UI_DEFAULTS.cardEnabled,
 		stageDim,
 		eyebrow,
 		title,
@@ -48,8 +50,8 @@
 		prompt,
 		tinker,
 		tinkerPlace,
-		tinkerMobilePlace = 'bottom',
-		tinkerEntryFade = true,
+		tinkerMobilePlace = UI_DEFAULTS.tinkerMobilePlace,
+		tinkerEntryFade = UI_DEFAULTS.tinkerEntryFade,
 		maxControls,
 		children
 	}: Props = $props();
@@ -60,18 +62,22 @@
 	$effect.pre(() => {
 		const beatId = id;
 		const controls = tinker;
-		validateUITinkerControls(beatId, controls, maxControls);
-		if (controls?.length && scene.beatById(beatId)?.params.length === 0) {
-			untrack(() => {
-				scene.setBeatParams(
-					beatId,
-					controls.map((c) => ({
-						param: c.param,
-						discrete: c.kind === 'toggle' || c.kind === 'select',
-						carryOver: c.carryOver ?? false
-					}))
-				);
-			});
+		const alreadyBoundByStory = (scene.beatById(beatId)?.params.length ?? 0) > 0;
+		if (alreadyBoundByStory) {
+			assertMaxTinkerControls(beatId, controls?.length ?? 0, maxControls);
+		} else {
+			validateUITinkerControls(beatId, controls, maxControls);
+			if (controls?.length) {
+				untrack(() => {
+					scene.setBeatParams(
+						beatId,
+						controls.map((c) => ({
+							param: c.param,
+							discrete: c.kind === 'toggle' || c.kind === 'select'
+						}))
+					);
+				});
+			}
 		}
 		ctx.registerBeatLayout(beatId, {
 			zone: place,
@@ -243,8 +249,6 @@
 		padding: clamp(1.35rem, 2.5vw, 1.9rem) clamp(1.4rem, 3vw, 2.2rem);
 		border-radius: 16px;
 		background: color-mix(in srgb, var(--bg) 98.5%, transparent);
-		backdrop-filter: blur(20px);
-		-webkit-backdrop-filter: blur(20px);
 		border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
 		box-shadow:
 			0 24px 64px rgba(0, 0, 0, 0.38),
@@ -390,7 +394,7 @@
 	}
 
 	@media (max-width: 919px) {
-		.beat-slot:not(.is-popover) {
+		:global(.deck[data-mode='auto']) .beat-slot:not(.is-popover) {
 			top: 3.1rem;
 			bottom: 4.1rem;
 			padding: 0 0.75rem 0.9rem;
@@ -398,7 +402,17 @@
 			align-items: flex-end;
 		}
 
-		.beat-slot:not(.is-popover) .card {
+		:global(.deck[data-mode='auto']) .beat-slot:not(.is-popover).mobile-center {
+			padding: 0 0.75rem;
+			align-items: center;
+		}
+
+		:global(.deck[data-mode='auto']) .beat-slot:not(.is-popover).mobile-top {
+			padding: 0.75rem 0.75rem 0;
+			align-items: flex-start;
+		}
+
+		:global(.deck[data-mode='auto']) .beat-slot:not(.is-popover) .card {
 			width: calc(var(--pane-width, 100vw) - 1.5rem);
 			padding: 1.1rem 1.15rem;
 			max-height: calc(100dvh - 8rem);

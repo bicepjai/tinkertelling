@@ -42,24 +42,20 @@
 <style>
 	.mode-toggle {
 		position: fixed;
-		top: 0.9rem;
-		left: 50%;
-		transform: translateX(-50%);
-		z-index: 35;
+		top: 3.55rem;
+		right: var(--shell-pad, 1.5rem);
+		z-index: 44;
 		display: inline-flex;
 		align-items: center;
-		gap: 0.2rem;
-		padding: 0.24rem;
+		gap: 0.18rem;
+		padding: 0.22rem;
 		border-radius: 999px;
 		background: var(--hud-bg);
-		backdrop-filter: blur(12px);
-		-webkit-backdrop-filter: blur(12px);
 		border: 1px solid var(--hud-border);
-		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
 	}
 
 	.mode-pill {
-		padding: 0.26rem 0.78rem;
+		padding: 0.26rem 0.74rem;
 		border-radius: 999px;
 		border: 0;
 		background: transparent;
@@ -85,8 +81,7 @@
 	@media (max-width: 680px) {
 		.mode-toggle {
 			top: 0.48rem;
-			left: 50%;
-			transform: translateX(-50%);
+			right: 3.1rem;
 			padding: 0.18rem;
 		}
 

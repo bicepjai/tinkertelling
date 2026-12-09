@@ -9,7 +9,7 @@
 	 */
 	import type { Snippet } from 'svelte';
 	import { clamp, type ColorRole, type Shape, type Vec3 } from '$lib/engine';
-	import { getDeckContext } from './deck-context.ts';
+	import { UI_DEFAULTS, getDeckContext } from './deck-context.ts';
 
 	type Props = {
 		of: Shape | Vec3 | (() => Vec3);
@@ -26,8 +26,8 @@
 	let {
 		of: target,
 		at = 'center',
-		offset = [0, 0],
-		align = 'center',
+		offset = UI_DEFAULTS.attachOffset,
+		align = UI_DEFAULTS.attachAlign,
 		role = 'ink',
 		pill = false,
 		mono = true,

@@ -282,13 +282,11 @@
 
 	<div class="content">
 		<header class="hero" bind:this={heroEl}>
-			<p class="kicker">TINKERTELLING</p>
 			<h1>Let's stand on the shoulders of the giants.</h1>
 			<p class="lede">
-				Each <strong>Tinkertale</strong> follows a subject through its real papers, authors, and
-				struggles. A single point on a clean stage transforms into the visual explanation for each
-				idea as you scroll—while the bottom timeline bar lets you scrub frames and tinker with the
-				numbers.
+				Each <strong>Tinkertale</strong> follows a subject through its original papers, authors, and
+				dead ends. A single point on a clean stage unfolds into the visual argument as you scroll,
+				and you can pause at any beat to scrub frames or vary the parameters directly on the stage.
 			</p>
 			<div class="cta-row">
 				<a class="cta-primary" href={resolve('/engine')}>Explore the Engine →</a>
@@ -320,15 +318,6 @@
 	.hero {
 		max-width: 33rem;
 		pointer-events: auto;
-	}
-
-	.kicker {
-		font-family: var(--font-mono);
-		font-size: 0.73rem;
-		font-weight: 700;
-		letter-spacing: 0.1em;
-		color: var(--accent);
-		margin-bottom: 0.55rem;
 	}
 
 	h1 {

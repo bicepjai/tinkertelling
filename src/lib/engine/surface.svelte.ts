@@ -15,6 +15,7 @@ import {
 	crossVec,
 	dotVec,
 	lenVec,
+	lerp,
 	lerpVec,
 	lerpVecArc,
 	mixRgb,
@@ -27,8 +28,13 @@ import {
 } from './math.ts';
 import {
 	Shape,
+	arePointCloudsCongruent,
+	crossfadeOpacityMultiplier,
+	resolveMorphStrategy,
 	type MorphStepOptions,
+	type MorphTierStrategy,
 	type MorphableShape,
+	type RenderTier,
 	type ShapeStyle,
 	type WebGLFrameContext,
 	type WebGLSyncHandle
@@ -73,6 +79,14 @@ function resampleGrid(grid: Vec3[][], targetRows: number, targetCols: number): V
 	});
 }
 
+type SurfaceFormCacheEntry = {
+	rawRef: Vec3[][];
+	center: Vec3;
+	span: number;
+	pts: Vec3[];
+	hash: number;
+};
+
 export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 	override readonly kind = 'surface';
 	readonly #wireframe = new SignalCell(0);
@@ -94,8 +108,24 @@ export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 	matte: boolean;
 
 	readonly forms: (() => Vec3[][])[] = [];
-	readonly morphArcs: number[] = [];
+	readonly morphMeta: {
+		arcAngle: number;
+		arcAxis: Vec3;
+		defaultMobileStrategy?: MorphTierStrategy;
+		tiers?: Partial<Record<RenderTier, MorphTierStrategy>>;
+		samplesByTier?: Partial<Record<RenderTier, number>>;
+	}[] = [];
+	readonly formScreenAnchors: ((() => Vec3) | undefined)[] = [undefined];
+	#formCaches: (SurfaceFormCacheEntry | undefined)[] = [];
+	#passEntries: Map<number, SurfaceFormCacheEntry> | null = null;
+	#congCache: { step: number; hashA: number; hashB: number; congruent: boolean } | null = null;
 	#computingRaw = false;
+
+	override onParentChanged(): void {
+		this.#formCaches = [];
+		this.#passEntries = null;
+		this.#congCache = null;
+	}
 
 	constructor(gridFn: () => Vec3[][], style: SurfaceStyle = {}) {
 		super({ role: 'secondary', ...style });
@@ -113,6 +143,108 @@ export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 		return this.wireframeFn ? this.wireframeFn() : this.wireframe;
 	}
 
+	#resolveStepStrategy(k: number): MorphTierStrategy {
+		return resolveMorphStrategy(this.morphMeta[k], this.effectiveRenderTier);
+	}
+
+	#gridCenterAndSpan(grid: Vec3[][]): { center: Vec3; span: number; pts: Vec3[] } {
+		const pts = this.#sampleGridSymmetric(grid, 8);
+		if (pts.length === 0) return { center: [0, 0, 0], span: 0, pts };
+		const box = boundsFromPoints(pts);
+		return {
+			center: box.center,
+			span: Math.max(box.width, box.height, box.depth),
+			pts
+		};
+	}
+
+	#hashSampledPts(pts: readonly Vec3[]): number {
+		const f32 = new Float32Array(3);
+		const u32 = new Uint32Array(f32.buffer);
+		let h = (0x811c9dc5 ^ pts.length) >>> 0;
+		for (let i = 0; i < pts.length; i++) {
+			const p = pts[i];
+			f32[0] = p[0];
+			f32[1] = p[1];
+			f32[2] = p[2];
+			h = Math.imul(h ^ u32[0], 0x01000193) >>> 0;
+			h = Math.imul(h ^ u32[1], 0x01000193) >>> 0;
+			h = Math.imul(h ^ u32[2], 0x01000193) >>> 0;
+		}
+		return h >>> 0;
+	}
+
+	#withEvalPass<T>(fn: () => T): T {
+		if (this.#passEntries) return fn();
+		this.#passEntries = new Map();
+		try {
+			return fn();
+		} finally {
+			this.#passEntries = null;
+		}
+	}
+
+	#ensureFormEntry(k: number): SurfaceFormCacheEntry {
+		const inPass = this.#passEntries?.get(k);
+		if (inPass) return inPass;
+		const grid = this.forms[k]();
+		const existing = this.#formCaches[k];
+		if (existing && existing.rawRef === grid) {
+			this.#passEntries?.set(k, existing);
+			return existing;
+		}
+		const { center, span, pts } = this.#gridCenterAndSpan(grid);
+		const hash = this.#hashSampledPts(pts);
+		if (
+			existing &&
+			existing.hash === hash &&
+			existing.rawRef.length === grid.length &&
+			(existing.rawRef[0]?.length ?? 0) === (grid[0]?.length ?? 0)
+		) {
+			const updated = { ...existing, rawRef: grid };
+			this.#formCaches[k] = updated;
+			this.#passEntries?.set(k, updated);
+			return updated;
+		}
+		const entry = { rawRef: grid, center, span, pts, hash };
+		this.#formCaches[k] = entry;
+		this.#passEntries?.set(k, entry);
+		return entry;
+	}
+
+	#isStepCongruent(k: number): boolean {
+		if (!this.forms[k] || !this.forms[k + 1]) return false;
+		const eA = this.#ensureFormEntry(k);
+		const eB = this.#ensureFormEntry(k + 1);
+		if (eA.rawRef.length !== eB.rawRef.length || eA.rawRef.length === 0) return false;
+		if ((eA.rawRef[0]?.length ?? 0) !== (eB.rawRef[0]?.length ?? 0)) return false;
+		if (eA.pts.length !== eB.pts.length || eA.pts.length === 0) return false;
+		if (
+			this.#congCache &&
+			this.#congCache.step === k &&
+			this.#congCache.hashA === eA.hash &&
+			this.#congCache.hashB === eB.hash
+		) {
+			return this.#congCache.congruent;
+		}
+		const congruent = arePointCloudsCongruent(eA.pts, eA.center, eA.span, eB.pts, eB.center, eB.span);
+		this.#congCache = { step: k, hashA: eA.hash, hashB: eB.hash, congruent };
+		return congruent;
+	}
+
+	override get effectiveOpacity(): number {
+		const base = super.effectiveOpacity;
+		const last = this.forms.length - 1;
+		if (last <= 0) return base;
+		const c = clamp(this.morphCursor, 0, last);
+		const k = Math.min(last, Math.floor(c));
+		const frac = c - k;
+		if (frac < 1e-5 || k >= last) return base;
+		if (this.#resolveStepStrategy(k) !== 'crossfade') return base;
+		if (this.#isStepCongruent(k)) return base;
+		return base * crossfadeOpacityMultiplier(frac);
+	}
+
 	#rawGridLocal(explicitCursor?: number): Vec3[][] {
 		this.#computingRaw = true;
 		try {
@@ -122,16 +254,40 @@ export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 			const frac = c - k;
 
 			if (frac < 1e-5 || k >= last) {
-				return this.forms[k]();
+				return this.#ensureFormEntry(k).rawRef;
 			}
-			const gA = this.forms[k]();
-			const gB = this.forms[k + 1]();
-			const rows = Math.max(gA.length, gB.length);
-			const cols = Math.max(gA[0]?.length ?? 0, gB[0]?.length ?? 0);
+			const eA = this.#ensureFormEntry(k);
+			const eB = this.#ensureFormEntry(k + 1);
+			const gA = eA.rawRef;
+			const gB = eB.rawRef;
+			const meta = this.morphMeta[k] ?? { arcAngle: 0, arcAxis: OUT };
+			if (this.#resolveStepStrategy(k) === 'crossfade') {
+				const glideCenter = lerpVecArc(eA.center, eB.center, frac, meta.arcAngle, meta.arcAxis);
+				const curSpan = lerp(eA.span, eB.span, frac);
+				const useA = frac < 0.5;
+				const activeGrid = useA ? gA : gB;
+				const activeInfo = useA ? eA : eB;
+				const s = activeInfo.span > 1e-6 ? curSpan / activeInfo.span : 1;
+				const [cx, cy, cz] = activeInfo.center;
+				const tx = glideCenter[0] - cx * s;
+				const ty = glideCenter[1] - cy * s;
+				const tz = glideCenter[2] - cz * s;
+				return activeGrid.map((row) =>
+					row.map((p): Vec3 => [p[0] * s + tx, p[1] * s + ty, p[2] * s + tz])
+				);
+			}
+			const tierOverride = meta.samplesByTier?.[this.effectiveRenderTier];
+			const rows =
+				tierOverride !== undefined ? Math.max(2, Math.round(tierOverride)) : Math.max(gA.length, gB.length);
+			const cols =
+				tierOverride !== undefined
+					? Math.max(2, Math.round(tierOverride))
+					: Math.max(gA[0]?.length ?? 0, gB[0]?.length ?? 0);
 			const rA = resampleGrid(gA, rows, cols);
 			const rB = resampleGrid(gB, rows, cols);
-			const arc = this.morphArcs[k] ?? 0;
-			return rA.map((row, j) => row.map((a, i) => lerpVecArc(a, rB[j]?.[i] ?? a, frac, arc, OUT)));
+			return rA.map((row, j) =>
+				row.map((a, i) => lerpVecArc(a, rB[j]?.[i] ?? a, frac, meta.arcAngle, meta.arcAxis))
+			);
 		} finally {
 			this.#computingRaw = false;
 		}
@@ -161,11 +317,15 @@ export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 		return pts.length > 0 ? boundsFromPoints(pts).center : [0, 0, 0];
 	}
 
-	protected override rawLocalPivot(): Vec3 {
+	#liveRawCenter(): Vec3 {
 		if (this.#computingRaw) {
 			return this.#gridPivotFromRaw(this.forms[0]());
 		}
 		return this.#gridPivotFromRaw(this.#rawGridLocal());
+	}
+
+	protected override rawLocalPivot(): Vec3 {
+		return this.#liveRawCenter();
 	}
 
 	/**
@@ -187,37 +347,91 @@ export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 		return this.gridAtCursor(this.morphCursor);
 	}
 
+	override activeScreenAnchor(): Vec3 | null {
+		const owner = this.screenFacingOwner;
+		if (!owner) return null;
+		const base = owner.worldPosition;
+		const last = this.forms.length - 1;
+		const c = clamp(this.morphCursor, 0, last);
+		const k = Math.min(last, Math.floor(c));
+		const frac = c - k;
+		if (frac <= 1e-5 || k >= last) {
+			return this.formScreenAnchors[k]?.() ?? base;
+		}
+		const a = this.formScreenAnchors[k]?.() ?? base;
+		const b = this.formScreenAnchors[k + 1]?.() ?? base;
+		return lerpVec(a, b, frac);
+	}
+
+	#inverseWorldGrid(worldGrid: readonly (readonly Vec3[])[]): Vec3[][] {
+		const rows = worldGrid.length;
+		const cols = worldGrid[0]?.length ?? 0;
+		if (rows === 0 || cols === 0) return [];
+		const flatLocal = this.inverseWorldPoints(worldGrid.flat(), (inParentFlat) => {
+			const inParentGrid: Vec3[][] = [];
+			for (let r = 0; r < rows; r++) {
+				inParentGrid.push(inParentFlat.slice(r * cols, (r + 1) * cols));
+			}
+			return this.#gridPivotFromRaw(inParentGrid);
+		});
+		const out: Vec3[][] = [];
+		for (let r = 0; r < rows; r++) {
+			out.push(flatLocal.slice(r * cols, (r + 1) * cols));
+		}
+		return out;
+	}
+
 	pushMorphForm(nextFn: () => Vec3[][], opts: MorphStepOptions = {}): number {
 		if (Math.abs(this.morphCursor - (this.forms.length - 1)) > 1e-4) {
-			if (!this.pivotSpec) this.setPivot([...this.localPivot]);
-			const bridgeCursor = this.morphCursor;
 			const prevLast = this.forms.length - 1;
-			this.morphArcs[prevLast] = 0;
+			const bridgeCursor = clamp(this.morphCursor, 0, prevLast);
+			const bK = Math.min(prevLast, Math.floor(bridgeCursor));
+			const bFrac = bridgeCursor - bK;
+			const fnA = this.formScreenAnchors[bK];
+			const fnB = this.formScreenAnchors[Math.min(prevLast, bK + 1)];
+			const bridgeAnchor = opts.targetScreenAnchor
+				? fnA || fnB
+					? () => {
+							const base = this.screenFacingOwner?.worldPosition ?? [0, 0, 0];
+							const a = fnA ? fnA() : base;
+							const b = fnB ? fnB() : base;
+							return bFrac <= 1e-5 ? a : lerpVec(a, b, bFrac);
+						}
+					: undefined
+				: this.formScreenAnchors[prevLast];
+			this.morphMeta[prevLast] = { arcAngle: 0, arcAxis: OUT };
 			this.forms.push(() =>
-				this.withoutChainWarp(() =>
-					this.gridAtCursor(bridgeCursor).map((row) =>
-						row.map((p) => this.inverseTransformPoint(p))
-					)
-				)
+				this.withoutChainWarp(() => this.#inverseWorldGrid(this.gridAtCursor(bridgeCursor)))
 			);
+			this.formScreenAnchors.push(bridgeAnchor);
 		}
 		const fromIdx = this.forms.length - 1;
-		this.morphArcs[fromIdx] = opts.arcAngle ?? 0;
+		this.morphMeta[fromIdx] = {
+			arcAngle: opts.arcAngle ?? 0,
+			arcAxis: opts.arcAxis ?? OUT,
+			defaultMobileStrategy: opts.defaultMobileStrategy,
+			tiers: opts.tiers,
+			samplesByTier: opts.samplesByTier
+		};
 		this.forms.push(nextFn);
+		this.formScreenAnchors.push(opts.targetScreenAnchor ?? this.formScreenAnchors[fromIdx]);
 		return fromIdx;
 	}
 
 	pushMorphToShape(dst: Surface, opts: MorphStepOptions = {}): number {
-		if (!this.pivotSpec) this.setPivot([...this.localPivot]);
 		const targetCursor = dst.morphCursor;
+		const dstOwner = dst.screenFacingOwner;
 		return this.pushMorphForm(
 			() =>
 				this.withoutSharedWarp(dst, true, () =>
-					dst.gridAtCursor(targetCursor).map((row) =>
-						row.map((p) => this.inverseTransformPoint(p))
-					)
+					this.#inverseWorldGrid(dst.gridAtCursor(targetCursor))
 				),
-			opts
+			{
+				...opts,
+				targetScreenAnchor:
+					opts.targetScreenAnchor ??
+					(dstOwner ? () => dst.activeScreenAnchor() ?? dstOwner.worldPosition : undefined)
+			}
 		);
 	}
 
@@ -251,126 +465,127 @@ export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 		};
 
 		return {
-			sync: (ctx: WebGLFrameContext) => {
-				const opacity = this.effectiveOpacity;
-				if (opacity < 0.01) {
-					if (mesh) mesh.visible = false;
-					if (wire) wire.visible = false;
-					return;
-				}
+			sync: (ctx: WebGLFrameContext) =>
+				this.#withEvalPass(() => {
+					const opacity = this.effectiveOpacity;
+					if (opacity < 0.01) {
+						if (mesh) mesh.visible = false;
+						if (wire) wire.visible = false;
+						return;
+					}
 
-				const grid = this.currentGrid();
-				const nextRows = grid.length;
-				const nextCols = grid[0]?.length ?? 0;
-				if (!nextRows || !nextCols) {
-					if (mesh) mesh.visible = false;
-					if (wire) wire.visible = false;
-					return;
-				}
+					const grid = this.currentGrid();
+					const nextRows = grid.length;
+					const nextCols = grid[0]?.length ?? 0;
+					if (!nextRows || !nextCols) {
+						if (mesh) mesh.visible = false;
+						if (wire) wire.visible = false;
+						return;
+					}
 
-				if (!mesh || !wire || rows !== nextRows || cols !== nextCols) {
-					disposeCurrent();
-					rows = nextRows;
-					cols = nextCols;
-					normalsReady = false;
-					const geom = new THREE.BufferGeometry();
-					const posAttr = new THREE.BufferAttribute(new Float32Array(rows * cols * 3), 3);
-					posAttr.setUsage(THREE.DynamicDrawUsage);
-					geom.setAttribute('position', posAttr);
+					if (!mesh || !wire || rows !== nextRows || cols !== nextCols) {
+						disposeCurrent();
+						rows = nextRows;
+						cols = nextCols;
+						normalsReady = false;
+						const geom = new THREE.BufferGeometry();
+						const posAttr = new THREE.BufferAttribute(new Float32Array(rows * cols * 3), 3);
+						posAttr.setUsage(THREE.DynamicDrawUsage);
+						geom.setAttribute('position', posAttr);
 
-					const faces: number[] = [];
-					const edges: number[] = [];
-					const step = 4;
+						const faces: number[] = [];
+						const edges: number[] = [];
+						const step = 4;
+						for (let j = 0; j < rows; j++) {
+							for (let i = 0; i < cols; i++) {
+								const at = j * cols + i;
+								if (j < rows - 1 && i < cols - 1) {
+									faces.push(at, at + 1, at + cols, at + 1, at + cols + 1, at + cols);
+								}
+								if (i < cols - 1 && (j % step === 0 || j === rows - 1)) edges.push(at, at + 1);
+								if (j < rows - 1 && i % step === 0) edges.push(at, at + cols);
+							}
+						}
+						geom.setIndex(faces);
+						mesh = new THREE.Mesh(
+							geom,
+							new THREE.MeshStandardMaterial({
+								side: THREE.DoubleSide,
+								flatShading: this.matte,
+								polygonOffset: true,
+								polygonOffsetFactor: 1,
+								polygonOffsetUnits: 1
+							})
+						);
+						const wireGeom = new THREE.BufferGeometry();
+						wireGeom.setAttribute('position', geom.attributes.position);
+						wireGeom.setIndex(edges);
+						wire = new THREE.LineSegments(
+							wireGeom,
+							new THREE.LineBasicMaterial({ transparent: true })
+						);
+						mesh.frustumCulled = false;
+						wire.frustumCulled = false;
+						world.add(mesh, wire);
+					}
+
+					mesh.visible = true;
+					wire.visible = this.showGridLines;
+
+					const attr = mesh.geometry.attributes.position as THREE.BufferAttribute;
+					const arr = attr.array as Float32Array;
+					let surfDirty = false;
 					for (let j = 0; j < rows; j++) {
 						for (let i = 0; i < cols; i++) {
-							const at = j * cols + i;
-							if (j < rows - 1 && i < cols - 1) {
-								faces.push(at, at + 1, at + cols, at + 1, at + cols + 1, at + cols);
+							const p = grid[j][i];
+							const base = (j * cols + i) * 3;
+							const fx = Math.fround(p[0]);
+							const fy = Math.fround(p[1]);
+							const fz = Math.fround(p[2]);
+							if (arr[base] !== fx || arr[base + 1] !== fy || arr[base + 2] !== fz) {
+								arr[base] = fx;
+								arr[base + 1] = fy;
+								arr[base + 2] = fz;
+								surfDirty = true;
 							}
-							if (i < cols - 1 && (j % step === 0 || j === rows - 1)) edges.push(at, at + 1);
-							if (j < rows - 1 && i % step === 0) edges.push(at, at + cols);
 						}
 					}
-					geom.setIndex(faces);
-					mesh = new THREE.Mesh(
-						geom,
-						new THREE.MeshStandardMaterial({
-							side: THREE.DoubleSide,
-							flatShading: this.matte,
-							polygonOffset: true,
-							polygonOffsetFactor: 1,
-							polygonOffsetUnits: 1
-						})
-					);
-					const wireGeom = new THREE.BufferGeometry();
-					wireGeom.setAttribute('position', geom.attributes.position);
-					wireGeom.setIndex(edges);
-					wire = new THREE.LineSegments(
-						wireGeom,
-						new THREE.LineBasicMaterial({ transparent: true })
-					);
-					mesh.frustumCulled = false;
-					wire.frustumCulled = false;
-					world.add(mesh, wire);
-				}
-
-				mesh.visible = true;
-				wire.visible = this.showGridLines;
-
-				const attr = mesh.geometry.attributes.position as THREE.BufferAttribute;
-				const arr = attr.array as Float32Array;
-				let surfDirty = false;
-				for (let j = 0; j < rows; j++) {
-					for (let i = 0; i < cols; i++) {
-						const p = grid[j][i];
-						const base = (j * cols + i) * 3;
-						const fx = Math.fround(p[0]);
-						const fy = Math.fround(p[1]);
-						const fz = Math.fround(p[2]);
-						if (arr[base] !== fx || arr[base + 1] !== fy || arr[base + 2] !== fz) {
-							arr[base] = fx;
-							arr[base + 1] = fy;
-							arr[base + 2] = fz;
-							surfDirty = true;
-						}
+					if (surfDirty || !normalsReady) {
+						attr.needsUpdate = true;
+						if (!this.matte) mesh.geometry.computeVertexNormals();
+						normalsReady = true;
 					}
-				}
-				if (surfDirty || !normalsReady) {
-					attr.needsUpdate = true;
-					if (!this.matte) mesh.geometry.computeVertexNormals();
-					normalsReady = true;
-				}
 
-				const wf = this.effectiveWireframe;
-				const bodyRgb = this.resolveColor(ctx.resolveRole);
-				const paperRgb = ctx.resolveRole('paper');
-				const inkRgb = ctx.resolveRole('ink');
-				const clipPlanes = ctx.resolveClipPlanes(this);
+					const wf = this.effectiveWireframe;
+					const bodyRgb = this.resolveColor(ctx.resolveRole);
+					const paperRgb = ctx.resolveRole('paper');
+					const inkRgb = ctx.resolveRole('ink');
+					const clipPlanes = ctx.resolveClipPlanes(this);
 
-				const mat = mesh.material as THREE.MeshStandardMaterial;
-				if (mat.flatShading !== this.matte) {
-					mat.flatShading = this.matte;
-					if (!this.matte) mesh.geometry.computeVertexNormals();
-					mat.needsUpdate = true;
-				}
-				mat.color.setRGB(...mixRgb(bodyRgb, [0, 0, 0], wf), THREE.SRGBColorSpace);
-				mat.emissive.setRGB(...mixRgb([0, 0, 0], paperRgb, wf), THREE.SRGBColorSpace);
-				mat.roughness = this.matte ? 0.95 : 0.4 + 0.6 * wf;
-				mat.metalness = this.matte ? 0 : 0.18 * (1 - wf);
-				const nextSurfTransparent = opacity < 0.99;
-				if (mat.transparent !== nextSurfTransparent) {
-					mat.transparent = nextSurfTransparent;
-					mat.needsUpdate = true;
-				}
-				mat.depthWrite = opacity >= 0.8;
-				mat.opacity = opacity;
-				mat.clippingPlanes = clipPlanes;
+					const mat = mesh.material as THREE.MeshStandardMaterial;
+					if (mat.flatShading !== this.matte) {
+						mat.flatShading = this.matte;
+						if (!this.matte) mesh.geometry.computeVertexNormals();
+						mat.needsUpdate = true;
+					}
+					mat.color.setRGB(...mixRgb(bodyRgb, [0, 0, 0], wf), THREE.SRGBColorSpace);
+					mat.emissive.setRGB(...mixRgb([0, 0, 0], paperRgb, wf), THREE.SRGBColorSpace);
+					mat.roughness = this.matte ? 0.95 : 0.4 + 0.6 * wf;
+					mat.metalness = this.matte ? 0 : 0.18 * (1 - wf);
+					const nextSurfTransparent = opacity < 0.99;
+					if (mat.transparent !== nextSurfTransparent) {
+						mat.transparent = nextSurfTransparent;
+						mat.needsUpdate = true;
+					}
+					mat.depthWrite = opacity >= 0.8;
+					mat.opacity = opacity;
+					mat.clippingPlanes = clipPlanes;
 
-				const wmat = wire.material as THREE.LineBasicMaterial;
-				wmat.color.setRGB(...inkRgb, THREE.SRGBColorSpace);
-				wmat.opacity = opacity * (0.2 + 0.78 * wf);
-				wmat.clippingPlanes = clipPlanes;
-			},
+					const wmat = wire.material as THREE.LineBasicMaterial;
+					wmat.color.setRGB(...inkRgb, THREE.SRGBColorSpace);
+					wmat.opacity = opacity * (0.2 + 0.78 * wf);
+					wmat.clippingPlanes = clipPlanes;
+				}),
 			dispose: disposeCurrent
 		};
 	}
@@ -495,18 +710,23 @@ export function unfoldFacePoints(
 	explodeAmt = 0
 ): { center: Vec3; points: Vec3[] } {
 	const face = mesh.faces[faceIdx];
-	const n = faceNormal(mesh.vertices, face);
-	const c = faceCentroid(mesh.vertices, face);
-	const push = scaleVec(n, explodeAmt * 0.85);
-	let center = addVec(c, push);
-	let points = face.map((vi) => addVec(mesh.vertices[vi], push));
+	const closedNormal = faceNormal(mesh.vertices, face);
+	let center = faceCentroid(mesh.vertices, face);
+	let points = face.map((vi): Vec3 => [...mesh.vertices[vi]] as Vec3);
 
 	const f = clamp(foldAmt, -1, 1);
-	if (f >= 1 - 1e-5) return { center, points };
+	if (f >= 1 - 1e-5) {
+		if (Math.abs(explodeAmt) > 1e-6) {
+			const push = scaleVec(closedNormal, explodeAmt * 0.85);
+			center = addVec(center, push);
+			points = points.map((p) => addVec(p, push));
+		}
+		return { center, points };
+	}
 
 	const tree = getFoldingTree(mesh);
-	// `f in [0, 1]`: `0` (closed 3D) -> `+edge.angle` (flat net)
-	// `f in [-1, 0)`: `+edge.angle` (flat net) -> `edge.angle - PI` (stacked flat on parent like book pages)
+	// `f in [0, 1]`: `f = 1` -> `0` (closed 3D solid), `f = 0` -> `+edge.angle` (flat net on `y = 0`)
+	// `f in [-1, 0)`: `f = 0` -> `+edge.angle` (flat net), `f = -1` -> `edge.angle - PI` (stacked flat like book pages)
 	const angleFor = (edgeAngle: number): number =>
 		f >= 0 ? (1 - f) * edgeAngle : edgeAngle + f * Math.PI;
 	const tiltFactor = f >= 0 ? 1 - f : 1;
@@ -534,13 +754,39 @@ export function unfoldFacePoints(
 
 	center = applyChain(center);
 	points = points.map(applyChain);
+
+	// Apply `explode` AFTER hinge unfolding so faces never shear/tear across unshifted hinge pivots
+	if (Math.abs(explodeAmt) > 1e-6) {
+		const unfoldedNormal = faceNormal(
+			points,
+			points.map((_, idx) => idx)
+		);
+		const rootUnfolded =
+			tree.rootTiltAngle > 1e-5
+				? rotatePoint3D(tree.rootCenter, tree.rootTiltAxis, tiltFactor * tree.rootTiltAngle, tree.rootCenter)
+				: tree.rootCenter;
+		const radial = subVec(center, rootUnfolded);
+		const radialLen = lenVec(radial);
+		const foldWeight = clamp(f, 0, 1);
+		const planarDir: Vec3 = radialLen > 1e-6 ? scaleVec(radial, 1 / radialLen) : [0, 0, 0];
+		const blended = addVec(
+			scaleVec(unfoldedNormal, foldWeight),
+			scaleVec(planarDir, 1 - foldWeight)
+		);
+		const bLen = lenVec(blended);
+		const pushDir: Vec3 = bLen > 1e-6 ? scaleVec(blended, 1 / bLen) : [0, 0, 0];
+		const push = scaleVec(pushDir, explodeAmt * 0.85);
+		center = addVec(center, push);
+		points = points.map((p) => addVec(p, push));
+	}
+
 	return { center, points };
 }
 
 export type SolidStyle = ShapeStyle & {
 	wireframe?: number | (() => number);
 	explode?: number | (() => number);
-	/** `0` = faces laid flat on the `y = 0` plane; `1` = folded into the closed 3D polyhedron. */
+	/** `-1` = stacked book pages on root face; `0` = flat origami net on `y = 0`; `1` = closed 3D polyhedron. */
 	fold?: number | (() => number);
 };
 

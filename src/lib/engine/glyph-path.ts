@@ -5,8 +5,25 @@
  */
 export type Point2D = [number, number];
 
+/** Fixed typographic scale across ALL `Formula`s & `LiveNumber`s: `1 em (1000 font units) = 0.38 stage units`. */
+export const STAGE_UNITS_PER_EM = 0.38;
+
 /** Adaptive de Casteljau flatness threshold in font units (`1.0 / 1000 em` -> `< 0.2 px` even at 4x zoom). */
 export const BEZIER_FLATNESS_UNITS = 1.0;
+
+export type CompiledFormulaPart = {
+	readonly key: string;
+	/** Compact flat `[x0, y0, x1, y1, ...]` stage coordinates per closed contour. */
+	readonly contours: readonly (readonly number[])[];
+};
+
+export interface CompiledFormulaPayload {
+	readonly __tkFormula: 1;
+	readonly source: string;
+	readonly mml: string;
+	readonly baselineY: number;
+	readonly parts: readonly CompiledFormulaPart[];
+}
 
 function subdivideQuad(
 	p0: Point2D,

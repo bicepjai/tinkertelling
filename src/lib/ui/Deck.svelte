@@ -15,13 +15,16 @@
 	 */
 	import { untrack, type Snippet } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { replaceState } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { clamp, type Scene } from '$lib/engine';
 	import {
+		createDeckScrollSync,
 		safeInsetsForZone,
 		setDeckContext,
 		SHELL_LAYOUT,
+		shouldRunDeckIdle,
+		UI_DEFAULTS,
 		type BeatLayoutMeta,
 		type DeckLayoutMode
 	} from './deck-context.ts';
@@ -42,7 +45,6 @@
 		resolveScrollStep,
 		scrollYForBeatCard,
 		scrollYForPhaseCursor,
-		scrollYForRowTimelineMs,
 		stepPhaseStopScrollY,
 		type EvaluatedScrollState,
 		type PhaseCursor,
@@ -56,7 +58,6 @@
 		scene: Scene;
 		mode?: DeckLayoutMode;
 		paperMix?: number;
-		audioSrc?: string;
 		idle?: boolean;
 		header?: Snippet;
 		overlays?: Snippet;
@@ -68,7 +69,6 @@
 		scene,
 		mode = 'auto',
 		paperMix = 0,
-		audioSrc,
 		idle = true,
 		header,
 		overlays,
@@ -82,7 +82,6 @@
 
 	let deckEl: HTMLDivElement | undefined = $state();
 	let footerEl: HTMLElement | undefined = $state();
-	let audioEl: HTMLAudioElement | undefined = $state();
 	let mountedEndpoints = $state<ThemeEndpoints | null>(null);
 
 	let viewportW = $state(1280);
@@ -93,7 +92,10 @@
 	let activeTinkerBeat = $state<number | null>(null);
 	let storyPopoverOpen = $state(false);
 	let footerVisible = $state(false);
-	let scrollSettledTick = $state(0);
+	const scrollSync = createDeckScrollSync();
+	let scrollSettledTick = $state(scrollSync.scrollSettledTick);
+	let mathSyncTick = $state(scrollSync.mathSyncTick);
+	let scrollActive = $state(scrollSync.scrollActive);
 
 	// Auto-scroll state (`Play` & smooth `ArrowRight`/`ArrowLeft` stepping)
 	let playing = $state(false);
@@ -102,12 +104,6 @@
 	// Build `scene` eagerly outside `$derived` so all beats (including the final beat) have closed `endMs`
 	untrack(() => {
 		scene.build();
-	});
-	$effect.pre(() => {
-		const s = scene;
-		untrack(() => {
-			s.build();
-		});
 	});
 
 	const endpoints = $derived(mountedEndpoints ?? withSceneRoles(DEFAULT_ENDPOINTS, scene.roles));
@@ -126,6 +122,7 @@
 					settledMs: b.settledMs,
 					endMs: b.endMs,
 					hasCard: meta?.cardEnabled !== false,
+					stageDim: meta?.stageDim,
 					hasTinker: (meta?.tinker?.length ?? b.params.length) > 0
 				};
 			}
@@ -148,6 +145,11 @@
 	);
 	const framedMobilePane = $derived(mode === 'mobile' && viewportW > 432);
 
+	// Sync active viewer `RenderTier` (`'mobile'` < 920px, `'desktop'` >= 920px) before Stage renders
+	$effect.pre(() => {
+		scene.setRenderTier(isMobile ? 'mobile' : 'desktop');
+	});
+
 	const phaseTable = $derived(buildScrollPhaseTable(beatInputs, effectiveW, tableH));
 
 	const phaseState = $derived.by((): EvaluatedScrollState => {
@@ -161,15 +163,7 @@
 		}))
 	);
 
-	const effectiveStageDim = $derived.by(() => {
-		if (storyPopoverOpen) return 0.52;
-		const beat = scene.beats[phaseState.beatIndex];
-		const customDim = beat ? beatLayouts.get(beat.id)?.stageDim : undefined;
-		if (phaseState.phase === 'card' && customDim !== undefined) {
-			return customDim * phaseState.cardOpacity;
-		}
-		return phaseState.stageDim;
-	});
+	const effectiveStageDim = $derived(storyPopoverOpen ? 0.52 : phaseState.stageDim);
 
 	const activeTinkerRow = $derived(
 		phaseState.tinkerBeatIndex !== null
@@ -181,8 +175,10 @@
 	);
 	const activeTinkerControls = $derived(activeTinkerMeta?.tinker ?? []);
 	const activeTinkerPrompt = $derived(activeTinkerMeta?.prompt);
-	const activeTinkerPlace = $derived(activeTinkerMeta?.tinkerPlace ?? 'bottom-right');
-	const activeTinkerMobilePlace = $derived(activeTinkerMeta?.tinkerMobilePlace ?? 'bottom');
+	const activeTinkerPlace = $derived(activeTinkerMeta?.tinkerPlace ?? UI_DEFAULTS.tinkerPlace);
+	const activeTinkerMobilePlace = $derived(
+		activeTinkerMeta?.tinkerMobilePlace ?? UI_DEFAULTS.tinkerMobilePlace
+	);
 	const activeTinkerCardOpacity = $derived(
 		activeTinkerMeta?.tinkerEntryFade === false
 			? phaseState.tinkerWeight
@@ -199,9 +195,14 @@
 
 	// Keep symmetric full-bleed camera safe insets synced to effective pane width
 	$effect(() => {
-		const w = scene.camera.width || effectiveW;
+		const w =
+			mode === 'mobile'
+				? Math.min(scene.camera.width || effectiveW, 412)
+				: mode === 'desktop'
+					? Math.max(scene.camera.width || effectiveW, SHELL_LAYOUT.mobileBreakPx)
+					: scene.camera.width || effectiveW;
 		const h = scene.camera.height || viewportH;
-		scene.camera.setSafeInsets(safeInsetsForZone('center', isMobile ? Math.min(w, 412) : w, h));
+		scene.camera.setSafeInsets(safeInsetsForZone('center', w, h));
 	});
 
 	// Re-project scrollY cleanly when switching `mode` between Desktop and Mobile showcase
@@ -214,15 +215,19 @@
 			const prevEffW = lastEffectiveW;
 			lastMode = nextMode;
 			lastEffectiveW = nextEffW;
-			untrack(() => {
+			return untrack(() => {
+				stopAutoScroll();
 				const prevTable = buildScrollPhaseTable(beatInputs, prevEffW, tableH);
 				const snapCursor = evaluateScrollPhase(prevTable, scrollY, activeTinkerBeat).cursor;
 				const nextTable = buildScrollPhaseTable(beatInputs, nextEffW, tableH);
+				scrollY = clamp(scrollYForPhaseCursor(nextTable, snapCursor), 0, nextTable.totalScrollPx);
 				scrubbingProgrammatically = true;
 				cancelAnimationFrame(unlockRaf);
-				requestAnimationFrame(() => {
-					scrollProgrammaticallyTo(scrollYForPhaseCursor(nextTable, snapCursor));
+				const modeRaf = requestAnimationFrame(() => {
+					const curTable = buildScrollPhaseTable(beatInputs, effectiveW, tableH);
+					scrollProgrammaticallyTo(scrollYForPhaseCursor(curTable, snapCursor));
 				});
+				return () => cancelAnimationFrame(modeRaf);
 			});
 		} else {
 			lastEffectiveW = nextEffW;
@@ -276,7 +281,8 @@
 				prompt: meta?.prompt
 			};
 		},
-		getScrollSettledTick: () => scrollSettledTick
+		getScrollSettledTick: () => scrollSettledTick,
+		getMathSyncTick: () => mathSyncTick
 	});
 
 	// ---- Scroll Sync, Persistence & Debounced Live-Region Settle ----
@@ -284,6 +290,7 @@
 	let scrubbingProgrammatically = false;
 	let lastProgrammaticY: number | null = null;
 	let unlockRaf = 0;
+	let scrollRaf = 0;
 	let settleTimer: ReturnType<typeof setTimeout> | undefined;
 	let storageKey = '';
 
@@ -313,10 +320,13 @@
 	function scheduleSettledAnnouncement(stateToPersist?: EvaluatedScrollState) {
 		if (settleTimer !== undefined) clearTimeout(settleTimer);
 		settleTimer = setTimeout(() => {
+			const next = scrollSync.onSettle();
+			scrollActive = next.scrollActive;
 			if (stateToPersist) {
 				persistPhaseCursor(stateToPersist);
 			}
-			scrollSettledTick += 1;
+			scrollSettledTick = next.scrollSettledTick;
+			mathSyncTick = next.mathSyncTick;
 		}, 300);
 	}
 
@@ -336,9 +346,9 @@
 			const encodedHash = `#${encodeURIComponent(state.beatId)}`;
 			if (window.location.hash !== encodedHash) {
 				try {
-					replaceState(
+					void goto(
 						`${window.location.pathname}${window.location.search}${encodedHash}`,
-						page.state
+						{ state: page.state, shallow: true, replace: true }
 					);
 				} catch {
 					// Ignore history rate-limits or standalone non-router mounts
@@ -347,29 +357,9 @@
 		}
 	}
 
-	function syncAudioToPhase(resolved: EvaluatedScrollState) {
-		if (!audioEl) return;
-		const targetSec = resolved.timelineMs / 1000;
-		if (!playing) {
-			if (!audioEl.paused) audioEl.pause();
-			audioEl.currentTime = targetSec;
-			return;
-		}
-		if (resolved.phase === 'anim') {
-			if (audioEl.paused) {
-				audioEl.currentTime = targetSec;
-				void audioEl.play().catch(() => {});
-			}
-		} else {
-			if (!audioEl.paused) {
-				audioEl.pause();
-			}
-			audioEl.currentTime = targetSec;
-		}
-	}
-
 	function applyScrollY(nextY: number, persist = true) {
 		const clampedY = clamp(nextY, 0, phaseTable.totalScrollPx);
+		scrollActive = scrollSync.onManualScrollDelta(clampedY - scrollY);
 		scrollY = clampedY;
 
 		const { activeTinkerBeat: nextTinkerBeat, state: resolved } = resolveScrollStep(
@@ -383,50 +373,62 @@
 
 		scene.seek(resolved.timelineMs, { beatIndex: resolved.beatIndex, skipRefresh: true });
 		scene.applyBeatParams(resolved.tinkerBeatIndex, resolved.tinkerWeight);
-		syncAudioToPhase(resolved);
 		scheduleSettledAnnouncement(persist ? resolved : undefined);
 	}
 
-	function scrollProgrammaticallyTo(targetY: number, persist = true) {
+	function scrollProgrammaticallyTo(targetY: number, persist = true, keepLocked = false) {
 		const clampedY = clamp(targetY, 0, phaseTable.totalScrollPx);
 		scrubbingProgrammatically = true;
 		lastProgrammaticY = clampedY;
 		cancelAnimationFrame(unlockRaf);
 		window.scrollTo({ top: clampedY, behavior: 'instant' });
 		applyScrollY(clampedY, persist);
-		unlockRaf = requestAnimationFrame(() => {
-			scrubbingProgrammatically = false;
-		});
+		if (!keepLocked) {
+			mathSyncTick = scrollSync.onProgrammaticStepDone();
+			unlockRaf = requestAnimationFrame(() => {
+				scrubbingProgrammatically = false;
+			});
+		}
 	}
 
 	function checkFooterVisibility() {
-		if (footerEl && typeof window !== 'undefined') {
+		if (footerEl && typeof window !== 'undefined' && typeof IntersectionObserver === 'undefined') {
 			footerVisible = footerEl.getBoundingClientRect().top < window.innerHeight * 0.72;
 		}
 	}
 
 	function onWindowScroll() {
-		checkFooterVisibility();
 		if (
 			(playing || autoScrollTargetY !== null) &&
 			lastProgrammaticY !== null &&
 			Math.abs(window.scrollY - lastProgrammaticY) > 3
 		) {
 			stopAutoScroll();
-			scrubbingProgrammatically = false;
 		}
 		if (scrubbingProgrammatically) return;
 		if (storyPopoverOpen) {
 			storyPopoverOpen = false;
 		}
-		applyScrollY(window.scrollY, true);
+		if (scrollRaf) return;
+		scrollRaf = requestAnimationFrame(() => {
+			scrollRaf = 0;
+			if (scrubbingProgrammatically) return;
+			checkFooterVisibility();
+			applyScrollY(window.scrollY, true);
+		});
 	}
 
 	function stopAutoScroll() {
 		playing = false;
 		autoScrollTargetY = null;
 		lastProgrammaticY = null;
-		audioEl?.pause();
+		scrubbingProgrammatically = false;
+		cancelAnimationFrame(unlockRaf);
+	}
+
+	function handleTinkerInteract() {
+		stopAutoScroll();
+		mathSyncTick = scrollSync.onTinker();
 	}
 
 	function handleManualScrub(progress: number) {
@@ -448,7 +450,7 @@
 		}
 		storyPopoverOpen = false;
 
-		if (isReducedMotion() && !audioSrc) {
+		if (isReducedMotion()) {
 			const nextStop =
 				scrollY >= phaseTable.totalScrollPx - 4
 					? 0
@@ -462,18 +464,9 @@
 			scrollProgrammaticallyTo(0);
 			startY = 0;
 		}
-		if (isReducedMotion() && audioSrc) {
-			// Under reduced motion with voiceover, jump past any Beat card straight into the beat's animation start
-			const curRow = phaseTable.rows[phaseState.beatIndex];
-			if (curRow && startY < curRow.animStartY) {
-				scrollProgrammaticallyTo(curRow.animStartY);
-				startY = curRow.animStartY;
-			}
-		}
 		const targetY = nextPlayStopScrollY(phaseTable, startY);
 		autoScrollTargetY = targetY;
 		playing = true;
-		syncAudioToPhase(evaluateScrollPhase(phaseTable, startY, activeTinkerBeat));
 	}
 
 	function stepPhaseByKey(dir: 1 | -1) {
@@ -512,54 +505,21 @@
 			const diff = goalY - virtualY;
 			const dir = diff >= 0 ? 1 : -1;
 
-			// When `<audio>` is actively playing inside a beat's `'anim'` phase, lock scroll position
-			// directly to `audioEl.currentTime` so voiceover and animation never drift or fight.
-			const curEval = evaluateScrollPhase(phaseTable, virtualY, activeTinkerBeat);
-			const curRow = phaseTable.rows[curEval.beatIndex];
-			if (
-				playing &&
-				dir > 0 &&
-				audioEl &&
-				!audioEl.paused &&
-				curEval.phase === 'anim' &&
-				curRow
-			) {
-				const audioMs = audioEl.currentTime * 1000;
-				if (audioMs >= curRow.endMs - 8) {
-					if (isReducedMotion()) {
-						scrollProgrammaticallyTo(goalY);
-						stopAutoScroll();
-						return;
-					}
-					virtualY = curRow.animEndY;
-				} else if (isReducedMotion()) {
-					scene.seek(audioMs, { beatIndex: curRow.index });
-					raf = requestAnimationFrame(tick);
-					return;
-				} else {
-					virtualY = scrollYForRowTimelineMs(curRow, audioMs);
-				}
-				if (virtualY >= goalY - 0.5) {
-					scrollProgrammaticallyTo(goalY);
-					stopAutoScroll();
-					return;
-				}
-				scrollProgrammaticallyTo(virtualY);
-				raf = requestAnimationFrame(tick);
-				return;
-			}
-
 			const speed = autoScrollSpeedPxPerSec(phaseTable, virtualY);
 			const stepPx = speed * dtSec;
 
 			if (Math.abs(diff) <= stepPx + 0.5) {
-				scrollProgrammaticallyTo(goalY);
+				if (Math.abs(goalY - virtualY) > 1e-3) {
+					scrollProgrammaticallyTo(goalY, true, false);
+				} else {
+					mathSyncTick = scrollSync.onProgrammaticStepDone();
+				}
 				stopAutoScroll();
 				return;
 			}
 
 			virtualY += dir * stepPx;
-			scrollProgrammaticallyTo(virtualY);
+			scrollProgrammaticallyTo(virtualY, true, true);
 			raf = requestAnimationFrame(tick);
 		};
 
@@ -567,10 +527,20 @@
 		return () => cancelAnimationFrame(raf);
 	});
 
-	// Separate ambient idle channel while paused (only runs if the scene registered `onIdle`)
+	// Separate ambient idle channel ONLY while settled (never fights active scroll or Play)
 	$effect(() => {
-		if (!idle || playing || autoScrollTargetY !== null || !scene.hasIdleHandlers) return;
-		if (isReducedMotion()) return;
+		if (
+			!shouldRunDeckIdle({
+				idle,
+				playing,
+				autoScrollActive: autoScrollTargetY !== null,
+				scrollActive,
+				hasIdleHandlers: scene.hasIdleHandlers,
+				reducedMotion: isReducedMotion()
+			})
+		) {
+			return;
+		}
 		let raf = 0;
 		const start = performance.now();
 		const loop = (now: number) => {
@@ -581,7 +551,64 @@
 		return () => cancelAnimationFrame(raf);
 	});
 
-	// One-time mount setup, `#beat-id` deep-link / HMR restore, resize across `920px`, and keyboard
+	let requestSavedPhaseRestore: (() => boolean) | null = null;
+	let pendingSavedPhaseRestore = false;
+
+	try {
+		afterNavigate(({ type, from, to }) => {
+			const samePath =
+				from?.url !== undefined &&
+				to?.url !== undefined &&
+				from.url.pathname === to.url.pathname;
+			if (type === 'popstate' && !samePath) {
+				if (!requestSavedPhaseRestore || !requestSavedPhaseRestore()) {
+					pendingSavedPhaseRestore = true;
+				}
+			} else if (type === 'enter') {
+				const navEntry =
+					typeof performance !== 'undefined'
+						? (performance.getEntriesByType?.('navigation')?.[0] as
+								| PerformanceNavigationTiming
+								| undefined)
+						: undefined;
+				if (navEntry?.type === 'reload' || navEntry?.type === 'back_forward') {
+					if (!requestSavedPhaseRestore || !requestSavedPhaseRestore()) {
+						pendingSavedPhaseRestore = true;
+					}
+				}
+			} else if ((type === 'link' || type === 'goto') && !samePath && !to?.url.hash) {
+				pendingSavedPhaseRestore = false;
+				if (typeof window !== 'undefined' && Math.abs(window.scrollY - scrollY) > 0.5) {
+					applyScrollY(window.scrollY, false);
+				}
+			}
+		});
+	} catch {
+		// Standalone mount outside SvelteKit router context
+	}
+
+	// Reactive footer visibility observer (tracks conditional `{#if footer}` mounts cleanly)
+	$effect(() => {
+		const el = footerEl;
+		if (!el) {
+			footerVisible = false;
+			return;
+		}
+		if (typeof IntersectionObserver === 'undefined') {
+			checkFooterVisibility();
+			return;
+		}
+		const observer = new IntersectionObserver(
+			(entries) => {
+				footerVisible = Boolean(entries[0]?.isIntersecting);
+			},
+			{ rootMargin: '0px 0px -28% 0px' }
+		);
+		observer.observe(el);
+		return () => observer.disconnect();
+	});
+
+	// One-time mount setup, `#beat-id` deep-link / reload & popstate restore, resize across `920px`, and keyboard
 	$effect(() => {
 		const el = deckEl;
 		const activeScene = scene;
@@ -621,17 +648,7 @@
 				});
 			};
 
-			const rawHash = decodeBeatHash(window.location.hash);
-			const hashBeat = rawHash ? activeScene.beatById(rawHash) : undefined;
-
-			let savedCursor: PhaseCursor | null = null;
-			const navEntry =
-				typeof performance !== 'undefined'
-					? (performance.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined)
-					: undefined;
-			const isReloadOrBackForward =
-				navEntry?.type === 'reload' || navEntry?.type === 'back_forward';
-			if (isReloadOrBackForward) {
+			const readSavedCursor = (): PhaseCursor | null => {
 				try {
 					const rawSaved = sessionStorage.getItem(storageKey);
 					if (rawSaved && rawSaved.trim().startsWith('{')) {
@@ -642,7 +659,7 @@
 							(parsed.phase === 'card' || parsed.phase === 'anim' || parsed.phase === 'tinker') &&
 							typeof parsed.subProgress === 'number'
 						) {
-							savedCursor = {
+							return {
 								beatIndex: matched.index,
 								phase: parsed.phase,
 								subProgress: clamp(parsed.subProgress, 0, 1)
@@ -652,16 +669,37 @@
 				} catch {
 					// Ignore storage errors
 				}
-			}
+				return null;
+			};
+
+			const tryRestoreSavedPhase = (): boolean => {
+				const curHash = decodeBeatHash(window.location.hash);
+				const curHashBeat = curHash ? activeScene.beatById(curHash) : undefined;
+				const saved = readSavedCursor();
+				if (saved && (!curHashBeat || curHashBeat.index === saved.beatIndex)) {
+					const curTable = buildScrollPhaseTable(beatInputs, curEffW(), tableH);
+					if (scrollYForPhaseCursor(curTable, saved) > 0) {
+						scheduleCursorRestore(saved);
+					}
+					return true;
+				}
+				return false;
+			};
+
+			requestSavedPhaseRestore = () => {
+				tryRestoreSavedPhase();
+				return true;
+			};
+
+			const rawHash = decodeBeatHash(window.location.hash);
+			const hashBeat = rawHash ? activeScene.beatById(rawHash) : undefined;
 
 			let restored = false;
-			if (savedCursor && (!hashBeat || hashBeat.index === savedCursor.beatIndex)) {
-				const targetY = scrollYForPhaseCursor(initialTable, savedCursor);
-				if (targetY > 0) {
-					scheduleCursorRestore(savedCursor);
-					restored = true;
-				}
-			} else if (hashBeat) {
+			if (pendingSavedPhaseRestore) {
+				pendingSavedPhaseRestore = false;
+				restored = tryRestoreSavedPhase();
+			}
+			if (!restored && hashBeat) {
 				const hashCursor: PhaseCursor = {
 					beatIndex: hashBeat.index,
 					phase: 'card',
@@ -696,6 +734,7 @@
 				}
 
 				if (widthChanged || majorHeightChange) {
+					stopAutoScroll();
 					const snapCursor = evaluateScrollPhase(
 						buildScrollPhaseTable(beatInputs, curEffW(), tableH),
 						scrollY,
@@ -704,6 +743,8 @@
 					viewportW = nextW;
 					viewportH = nextH;
 					tableH = nextH;
+					const nextTable = buildScrollPhaseTable(beatInputs, curEffW(), nextH);
+					scrollY = clamp(scrollYForPhaseCursor(nextTable, snapCursor), 0, nextTable.totalScrollPx);
 					scheduleCursorRestore(snapCursor);
 				} else {
 					viewportH = nextH;
@@ -791,8 +832,11 @@
 			window.addEventListener('tk:theme-change', onThemeChange);
 
 			return () => {
+				requestSavedPhaseRestore = null;
 				cancelAnimationFrame(restoreRaf);
 				cancelAnimationFrame(unlockRaf);
+				cancelAnimationFrame(scrollRaf);
+				scrollRaf = 0;
 				if (settleTimer !== undefined) clearTimeout(settleTimer);
 				window.removeEventListener('scroll', onWindowScroll);
 				window.removeEventListener('resize', onResize);
@@ -810,6 +854,7 @@
 <div
 	class={['deck', framedMobilePane && 'framed-mobile', footerVisible && 'in-footer']}
 	bind:this={deckEl}
+	data-mode={mode}
 	data-layout-mode={isMobile ? 'mobile' : 'desktop'}
 	style="--paper-mix: {clamp(paperMix, 0, 1)}; {customRoleStyle}"
 >
@@ -819,10 +864,6 @@
 	{/if}
 
 	<Stage {scene} {palette} stageDim={effectiveStageDim} {overlays} />
-
-	{#if audioSrc}
-		<audio bind:this={audioEl} src={audioSrc} preload="metadata"></audio>
-	{/if}
 
 	<div class="top-fade" aria-hidden="true"></div>
 
@@ -858,7 +899,7 @@
 		place={activeTinkerPlace}
 		mobilePlace={activeTinkerMobilePlace}
 		{isMobile}
-		oninteract={stopAutoScroll}
+		oninteract={handleTinkerInteract}
 	/>
 
 	<Scrubber

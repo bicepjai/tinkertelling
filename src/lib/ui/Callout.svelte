@@ -7,7 +7,7 @@
 	 *   stage live region announces explanatory marks once per beat visit after scrolling settles.
 	 */
 	import { clamp, type ColorRole, type Shape, type Vec3 } from '$lib/engine';
-	import { SHELL_LAYOUT, getDeckContext } from './deck-context.ts';
+	import { SHELL_LAYOUT, UI_DEFAULTS, getDeckContext } from './deck-context.ts';
 
 	type Props = {
 		of: Shape | Vec3 | (() => Vec3);
@@ -22,7 +22,7 @@
 	let {
 		of: target,
 		at = 'center',
-		offset = [64, -52],
+		offset = UI_DEFAULTS.calloutOffset,
 		title,
 		detail = '',
 		role = 'accent',
@@ -197,9 +197,7 @@
 		max-width: min(14.5rem, calc(100vw - 2rem));
 		padding: 0.42rem 0.68rem;
 		border-radius: 9px;
-		background: color-mix(in srgb, var(--bg) 90%, transparent);
-		backdrop-filter: blur(8px);
-		-webkit-backdrop-filter: blur(8px);
+		background: color-mix(in srgb, var(--bg) 96%, transparent);
 		border: 1px solid var(--hairline);
 		border-left: 3px solid var(--callout-accent);
 		box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);

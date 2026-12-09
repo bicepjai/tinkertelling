@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { createServer } from 'vite';
 
 const root = process.cwd();
@@ -32,7 +33,693 @@ function collectFiles(dir, exts) {
 }
 
 // 1. Strict 3-Layer Architectural Boundary Guard (`$lib/engine` · `$lib/story` · `$lib/ui`)
-const engineDir = path.join(root, 'src/lib/engine');
+function stripComments(src) {
+	return src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' ')).replace(/\/\/[^\n]*/g, '');
+}
+
+const FORBIDDEN_GLOBALS = new Set([
+	'window',
+	'document',
+	'navigator',
+	'location',
+	'history',
+	'localStorage',
+	'sessionStorage',
+	'fetch',
+	'XMLHttpRequest',
+	'setTimeout',
+	'setInterval',
+	'clearTimeout',
+	'clearInterval',
+	'ResizeObserver',
+	'IntersectionObserver',
+	'MutationObserver',
+	'matchMedia',
+	'getComputedStyle',
+	'innerWidth',
+	'innerHeight',
+	'requestAnimationFrame',
+	'cancelAnimationFrame',
+	'Element',
+	'Node',
+	'HTMLElement',
+	'SVGElement',
+	'HTMLCanvasElement',
+	'HTMLDivElement',
+	'require',
+	'process'
+]);
+const FORBIDDEN_GLOBAL_PROPS = new Set(FORBIDDEN_GLOBALS);
+const ENGINE_UI_IDS = new Set([
+	'isMobile',
+	'TinkerPlace',
+	'TinkerControl',
+	'StoryUIConfig',
+	'BeatUIConfig',
+	'TinkerCardUIConfig',
+	'BeatZone',
+	'MobileCardZone',
+	'MAX_TINKER_CONTROLS',
+	'UI_DEFAULTS',
+	'StoryPlayer'
+]);
+const STORY_UI_IDS = new Set([
+	'isMobile',
+	'tinkerPlace',
+	'cardPlace',
+	'mobilePlace',
+	'entryFade',
+	'maxControls',
+	'MAX_TINKER_CONTROLS',
+	'UI_DEFAULTS',
+	'StoryUIConfig',
+	'BeatUIConfig',
+	'TinkerCardUIConfig',
+	'BeatZone',
+	'TinkerPlace',
+	'MobileCardZone',
+	'StoryPlayer'
+]);
+const FORBIDDEN_DEFINE_STORY_KEYS = new Set([
+	'stageDim',
+	'place',
+	'mobilePlace',
+	'tinkerPlace',
+	'tinkerMobilePlace',
+	'maxControls',
+	'entryFade',
+	'offset',
+	'align',
+	'card',
+	'ui'
+]);
+const STANDALONE_HEX_RE = /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const INLINE_CSS_COLOR_PROP_RE =
+	/(?:color|background|fill|stroke|border)\s*:\s*(?:#[0-9a-fA-F]{3,8}|red|blue|green|black|white|crimson|rebeccapurple|hotpink|dodgerblue|tomato|orange|yellow|purple|cyan|magenta)\b/i;
+const CSS_COLOR_FN_RE =
+	/\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lch|lab|hwb)\s*\(|\bcolor\s*\(\s*(?:srgb|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz)\b/i;
+const CSS_NAMED_COLORS = new Set([
+	'crimson',
+	'rebeccapurple',
+	'hotpink',
+	'dodgerblue',
+	'tomato',
+	'coral',
+	'cyan',
+	'magenta',
+	'deepskyblue',
+	'orangered',
+	'limegreen',
+	'gold',
+	'indigo',
+	'violet',
+	'turquoise',
+	'salmon',
+	'teal',
+	'maroon',
+	'navy',
+	'olive',
+	'purple'
+]);
+const NUMERIC_COLOR_HEX_RE = /^0x(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/i;
+const MARKUP_HEX_RE =
+	/['"`]\s*#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\s*['"`]|\b0x(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/;
+
+const libDir = path.join(root, 'src/lib');
+const engineDir = path.join(libDir, 'engine');
+const storyDir = path.join(libDir, 'story');
+const uiDir = path.join(libDir, 'ui');
+const libBarrelPath = path.join(libDir, 'index.ts');
+
+function isForbiddenEngineImport(fromFile, spec) {
+	if (spec.startsWith('node:') || /\.(?:css|svelte)(?:[?#]|$)/i.test(spec)) return true;
+	if (
+		spec === '$lib' ||
+		spec.startsWith('$lib/index') ||
+		spec.startsWith('$lib/ui') ||
+		spec.startsWith('$lib/story')
+	) {
+		return true;
+	}
+	if (spec.startsWith('.')) {
+		const resolved = path.resolve(path.dirname(fromFile), spec);
+		if (
+			resolved === libDir ||
+			resolved === libBarrelPath ||
+			resolved.startsWith(uiDir + path.sep) ||
+			resolved === uiDir ||
+			resolved.startsWith(storyDir + path.sep) ||
+			resolved === storyDir ||
+			!resolved.startsWith(engineDir + path.sep)
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function isForbiddenStoryOrSceneImport(fromFile, spec) {
+	if (spec.startsWith('node:') || /\.(?:css|svelte)(?:[?#]|$)/i.test(spec)) return true;
+	if (spec === '$lib' || spec.startsWith('$lib/index') || spec.startsWith('$lib/ui')) {
+		return true;
+	}
+	if (spec.startsWith('.')) {
+		const resolved = path.resolve(path.dirname(fromFile), spec);
+		if (
+			resolved === libDir ||
+			resolved === libBarrelPath ||
+			resolved.startsWith(uiDir + path.sep) ||
+			resolved === uiDir
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function isForbiddenColorString(text, layer) {
+	const trimmed = text.trim();
+	if (STANDALONE_HEX_RE.test(trimmed)) return true;
+	if (INLINE_CSS_COLOR_PROP_RE.test(text) || CSS_COLOR_FN_RE.test(text)) return true;
+	if (layer === 'engine' && CSS_NAMED_COLORS.has(trimmed.toLowerCase())) return true;
+	return false;
+}
+
+function propNameText(nameNode) {
+	if (!nameNode) return null;
+	if (ts.isIdentifier(nameNode) || ts.isStringLiteral(nameNode) || ts.isNumericLiteral(nameNode)) {
+		return nameNode.text;
+	}
+	return null;
+}
+
+function unwrapExpr(expr) {
+	let cur = expr;
+	while (
+		cur &&
+		(ts.isAsExpression(cur) ||
+			ts.isSatisfiesExpression(cur) ||
+			ts.isParenthesizedExpression(cur) ||
+			ts.isTypeAssertionExpression(cur))
+	) {
+		cur = cur.expression;
+	}
+	return cur;
+}
+
+function hasDefineStoryUiKey(rawExpr, resolveVarInit, visited = new Set()) {
+	let expr = unwrapExpr(rawExpr);
+	while (expr && ts.isIdentifier(expr)) {
+		if (visited.has(expr)) return false;
+		visited.add(expr);
+		expr = unwrapExpr(resolveVarInit?.(expr.text));
+	}
+	if (!expr) return false;
+	if (ts.isArrayLiteralExpression(expr)) {
+		return expr.elements.some((el) => hasDefineStoryUiKey(el, resolveVarInit, visited));
+	}
+	if (!ts.isObjectLiteralExpression(expr)) return false;
+	for (const prop of expr.properties) {
+		if (ts.isSpreadAssignment(prop)) {
+			if (hasDefineStoryUiKey(prop.expression, resolveVarInit, visited)) return true;
+		} else if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+			const key = propNameText(prop.name);
+			if (key && FORBIDDEN_DEFINE_STORY_KEYS.has(key)) return true;
+			if (key === 'beats' || key === 'attaches' || key === 'callouts') {
+				const targetExpr = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
+				if (hasDefineStoryUiKey(targetExpr, resolveVarInit, visited)) return true;
+			}
+		}
+	}
+	return false;
+}
+
+/**
+ * TypeScript AST boundary scanner for `$lib/engine`, `$lib/story`, and route `scene`/`story` modules.
+ * Distinguishes free global identifiers (`a ? window : b`, `HTMLElement`, `require`) from object keys
+ * (`{ window: [0, 1] }`, `actorCfg = { stageDim: 4 }`), local bindings (`const document = ...`),
+ * non-deterministic clocks/RNG (`Math.random`, `Date.now`, `performance.now`),
+ * and natural English prose (`"#fade into view"` vs `'#fade'`).
+ */
+function scanTsLayerBoundary(src, fromFile, layer) {
+	const sf = ts.createSourceFile(fromFile, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+	const forbiddenUiIds = layer === 'engine' ? ENGINE_UI_IDS : layer === 'story' ? STORY_UI_IDS : null;
+	const checkImport =
+		layer === 'engine' ? isForbiddenEngineImport : isForbiddenStoryOrSceneImport;
+	const scopeStack = [new Set()];
+	const varInitScopes = [new Map()];
+
+	const isLocallyDeclared = (name) => {
+		for (let i = scopeStack.length - 1; i >= 0; i--) {
+			if (scopeStack[i].has(name)) return true;
+		}
+		return false;
+	};
+
+	const resolveLexicalVarInit = (name) => {
+		for (let i = varInitScopes.length - 1; i >= 0; i--) {
+			if (varInitScopes[i].has(name)) return varInitScopes[i].get(name);
+			if (scopeStack[i].has(name)) return undefined;
+		}
+		return undefined;
+	};
+
+	const collectBindingNames = (nameNode, intoSet) => {
+		if (!nameNode) return;
+		if (ts.isIdentifier(nameNode)) {
+			intoSet.add(nameNode.text);
+		} else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+			for (const el of nameNode.elements) {
+				if (ts.isBindingElement(el)) collectBindingNames(el.name, intoSet);
+			}
+		}
+	};
+
+	const populateScopeDeclarations = (container, scopeSet, varMap) => {
+		const addStmtDecls = (stmt) => {
+			if (ts.isVariableStatement(stmt)) {
+				for (const decl of stmt.declarationList.declarations) {
+					collectBindingNames(decl.name, scopeSet);
+					if (ts.isIdentifier(decl.name) && decl.initializer) {
+						varMap.set(decl.name.text, decl.initializer);
+					}
+				}
+			} else if (
+				(ts.isFunctionDeclaration(stmt) ||
+					ts.isClassDeclaration(stmt) ||
+					ts.isInterfaceDeclaration(stmt) ||
+					ts.isTypeAliasDeclaration(stmt) ||
+					ts.isEnumDeclaration(stmt)) &&
+				stmt.name
+			) {
+				scopeSet.add(stmt.name.text);
+			} else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+				if (stmt.importClause.name) scopeSet.add(stmt.importClause.name.text);
+				const nb = stmt.importClause.namedBindings;
+				if (nb) {
+					if (ts.isNamespaceImport(nb)) scopeSet.add(nb.name.text);
+					else if (ts.isNamedImports(nb)) {
+						for (const el of nb.elements) scopeSet.add(el.name.text);
+					}
+				}
+			}
+		};
+		if (ts.isSourceFile(container) || ts.isBlock(container) || ts.isModuleBlock(container)) {
+			for (const st of container.statements) addStmtDecls(st);
+		}
+		if ('parameters' in container && Array.isArray(container.parameters)) {
+			for (const p of container.parameters) collectBindingNames(p.name, scopeSet);
+		}
+		if ('typeParameters' in container && Array.isArray(container.typeParameters)) {
+			for (const tp of container.typeParameters) scopeSet.add(tp.name.text);
+		}
+		if (ts.isForStatement(container) || ts.isForInStatement(container) || ts.isForOfStatement(container)) {
+			const init = container.initializer;
+			if (init && ts.isVariableDeclarationList(init)) {
+				for (const d of init.declarations) {
+					collectBindingNames(d.name, scopeSet);
+					if (ts.isIdentifier(d.name) && d.initializer) {
+						varMap.set(d.name.text, d.initializer);
+					}
+				}
+			}
+		}
+		if (ts.isCatchClause(container) && container.variableDeclaration) {
+			collectBindingNames(container.variableDeclaration.name, scopeSet);
+		}
+	};
+
+	populateScopeDeclarations(sf, scopeStack[0], varInitScopes[0]);
+
+	let violation = null;
+	const visit = (node) => {
+		if (violation) return;
+
+		if (
+			(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+			node.moduleSpecifier &&
+			ts.isStringLiteral(node.moduleSpecifier)
+		) {
+			const spec = node.moduleSpecifier.text;
+			if (layer !== 'routeColorOnly' && checkImport(fromFile, spec)) {
+				violation = `import:${spec}`;
+				return;
+			}
+		}
+
+		if (ts.isCallExpression(node)) {
+			if (
+				node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+				node.arguments.length > 0 &&
+				ts.isStringLiteralLike(node.arguments[0])
+			) {
+				const spec = node.arguments[0].text;
+				if (layer !== 'routeColorOnly' && checkImport(fromFile, spec)) {
+					violation = `import:${spec}`;
+					return;
+				}
+			}
+			if (
+				layer === 'story' &&
+				((ts.isIdentifier(node.expression) && node.expression.text === 'defineStory') ||
+					(ts.isPropertyAccessExpression(node.expression) &&
+						node.expression.name.text === 'defineStory')) &&
+				node.arguments.length > 0 &&
+				hasDefineStoryUiKey(node.arguments[0], resolveLexicalVarInit)
+			) {
+				violation = 'ui-or-dom';
+				return;
+			}
+		}
+
+		if (layer !== 'routeColorOnly' && ts.isNewExpression(node)) {
+			if (
+				ts.isIdentifier(node.expression) &&
+				node.expression.text === 'Date' &&
+				!isLocallyDeclared('Date') &&
+				(!node.arguments || node.arguments.length === 0)
+			) {
+				violation = 'nondeterministic';
+				return;
+			}
+		}
+
+		if (
+			ts.isStringLiteral(node) ||
+			ts.isNoSubstitutionTemplateLiteral(node) ||
+			ts.isTemplateHead(node) ||
+			ts.isTemplateMiddle(node) ||
+			ts.isTemplateTail(node)
+		) {
+			const txt = node.text;
+			if (layer !== 'routeColorOnly' && /@fontsource|--font-/.test(txt)) {
+				violation = 'font';
+				return;
+			}
+			if (isForbiddenColorString(txt, layer)) {
+				violation = 'color';
+				return;
+			}
+		}
+
+		if (ts.isNumericLiteral(node)) {
+			const rawNum = node.getText(sf);
+			if (NUMERIC_COLOR_HEX_RE.test(rawNum)) {
+				violation = 'color';
+				return;
+			}
+		}
+
+		if (layer !== 'routeColorOnly' && ts.isPropertyAccessExpression(node)) {
+			if (
+				ts.isIdentifier(node.expression) &&
+				(node.expression.text === 'globalThis' || node.expression.text === 'self') &&
+				!isLocallyDeclared(node.expression.text) &&
+				FORBIDDEN_GLOBAL_PROPS.has(node.name.text)
+			) {
+				violation = 'ui-or-dom';
+				return;
+			}
+			if (
+				ts.isIdentifier(node.expression) &&
+				!isLocallyDeclared(node.expression.text) &&
+				((node.expression.text === 'Math' && node.name.text === 'random') ||
+					(node.expression.text === 'Date' && node.name.text === 'now') ||
+					(node.expression.text === 'performance' && node.name.text === 'now') ||
+					(node.expression.text === 'crypto' &&
+						(node.name.text === 'randomUUID' || node.name.text === 'getRandomValues')))
+			) {
+				violation = 'nondeterministic';
+				return;
+			}
+		}
+
+		if (layer !== 'routeColorOnly' && ts.isIdentifier(node)) {
+			const parent = node.parent;
+			const isMemberName =
+				(ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+				(ts.isQualifiedName(parent) && parent.right === node) ||
+				((ts.isPropertyAssignment(parent) ||
+					ts.isPropertySignature(parent) ||
+					ts.isMethodDeclaration(parent) ||
+					ts.isMethodSignature(parent) ||
+					ts.isGetAccessorDeclaration(parent) ||
+					ts.isSetAccessorDeclaration(parent) ||
+					ts.isPropertyDeclaration(parent) ||
+					ts.isEnumMember(parent)) &&
+					parent.name === node) ||
+				(ts.isJsxAttribute(parent) && parent.name === node);
+
+			const isDeclName =
+				((ts.isVariableDeclaration(parent) ||
+					ts.isParameter(parent) ||
+					ts.isFunctionDeclaration(parent) ||
+					ts.isClassDeclaration(parent) ||
+					ts.isInterfaceDeclaration(parent) ||
+					ts.isTypeAliasDeclaration(parent) ||
+					ts.isEnumDeclaration(parent) ||
+					ts.isTypeParameterDeclaration(parent) ||
+					ts.isBindingElement(parent) ||
+					ts.isImportClause(parent) ||
+					ts.isNamespaceImport(parent)) &&
+					parent.name === node) ||
+				(ts.isImportSpecifier(parent) &&
+					(parent.name === node || parent.propertyName === node));
+
+			if (forbiddenUiIds && forbiddenUiIds.has(node.text) && !isMemberName) {
+				violation = 'ui-or-dom';
+				return;
+			}
+			if (!isMemberName && !isDeclName && !isLocallyDeclared(node.text)) {
+				if (FORBIDDEN_GLOBALS.has(node.text)) {
+					violation = 'ui-or-dom';
+					return;
+				}
+			}
+		}
+
+		const opensScope =
+			node !== sf &&
+			(ts.isBlock(node) ||
+				ts.isFunctionLike(node) ||
+				ts.isForStatement(node) ||
+				ts.isForInStatement(node) ||
+				ts.isForOfStatement(node) ||
+				ts.isCatchClause(node) ||
+				ts.isModuleBlock(node));
+
+		if (opensScope) {
+			const nextScope = new Set();
+			const nextVars = new Map();
+			populateScopeDeclarations(node, nextScope, nextVars);
+			scopeStack.push(nextScope);
+			varInitScopes.push(nextVars);
+			ts.forEachChild(node, visit);
+			varInitScopes.pop();
+			scopeStack.pop();
+		} else {
+			ts.forEachChild(node, visit);
+		}
+	};
+
+	visit(sf);
+	return violation;
+}
+
+function checkStoryCodeSnippet(src, fromFile) {
+	return scanTsLayerBoundary(src, fromFile, 'story');
+}
+
+// Self-test the AST boundary scanner against prose/local-binding false-positives AND true leaks
+{
+	const dummyTaleStory = path.join(root, 'src/routes/tinkertales/demo/story.svelte.ts');
+	assert.equal(
+		checkStoryCodeSnippet(
+			`import { defineStory } from '$lib/story';
+			const actorCfg = { offset: 12, place: 'origin', stageDim: 4, window: [0, 1] };
+			const attaches = [{ id: 'a1', of: null as any, text: 'k' }];
+			function helper() {
+				const attaches = [{ offset: [10, -10] }];
+				const document = { note: 'local variable', attaches };
+				return document.note;
+			}
+			export const s = defineStory({
+				title: 'LexicalScopeStory',
+				scene: null as any,
+				beats: [{ id: 'b1', prose: "#add this and #fade out: In the first place, a navigator reads window light at localStorage bay." }],
+				attaches
+			});`,
+			dummyTaleStory
+		),
+		null,
+		'AST boundary scanner must resolve defineStory identifiers lexically (inner function variable shadowing attaches with offset must NOT false-positive)'
+	);
+	for (const nondetSnippet of [
+		`const r = Math.random();`,
+		`const t = Date.now();`,
+		`const p = performance.now();`,
+		`const d = new Date();`
+	]) {
+		assert.equal(
+			checkStoryCodeSnippet(nondetSnippet, dummyTaleStory),
+			'nondeterministic',
+			`AST boundary scanner must reject non-deterministic RNG/clock call: ${nondetSnippet}`
+		);
+	}
+	assert.equal(
+		checkStoryCodeSnippet(
+			`import { defineStory } from '$lib/story';
+			const beats = [{ id: 'b1', prose: 'Hi', stageDim: 0.4 }];
+			export const story = defineStory({
+				title: 'BadShorthandStory',
+				scene: null as any,
+				beats: beats as any
+			});`,
+			dummyTaleStory
+		),
+		'ui-or-dom',
+		'AST boundary scanner must catch UI stageDim in beats variable'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(
+			`import { defineStory } from '$lib/story';
+			const beats = [{ id: 'b1', prose: 'Hi', stageDim: 0.4 }] as any;
+			export const story = defineStory({
+				title: 'BadShorthandPropStory',
+				scene: null as any,
+				beats
+			});`,
+			dummyTaleStory
+		),
+		'ui-or-dom',
+		'AST boundary scanner must follow shorthand { beats } property into lexical variable initializer'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(
+			`import { defineStory } from '$lib/story';
+			const attaches = [{ id: 'a1', of: null as any, text: 'k', offset: [10, -10] }] as any;
+			export const story = defineStory({
+				title: 'BadShorthandAttaches',
+				scene: null as any,
+				beats: [{ id: 'b1', prose: 'Ok' }],
+				attaches
+			});`,
+			dummyTaleStory
+		),
+		'ui-or-dom',
+		'AST boundary scanner must catch forbidden offset inside shorthand { attaches } (proving lexical scope test above genuinely discriminates!)'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(
+			`import { defineStory } from '$lib/story';
+			const beatOne = { id: 'b1', prose: 'Hi', stageDim: 0.4 };
+			export const story = defineStory({
+				title: 'BadVarStory',
+				scene: null as any,
+				beats: [beatOne as any]
+			});`,
+			dummyTaleStory
+		),
+		'ui-or-dom',
+		'AST boundary scanner must catch UI stageDim even when beat is built in a variable first'
+	);
+	for (const badGlobalSnippet of [
+		`const u = location.href;`,
+		`void fetch('/api');`,
+		`setTimeout(() => {}, 10);`,
+		`let node: Element | null = null;`
+	]) {
+		assert.equal(
+			checkStoryCodeSnippet(badGlobalSnippet, dummyTaleStory),
+			'ui-or-dom',
+			`AST boundary scanner must catch browser/timer global: ${badGlobalSnippet}`
+		);
+	}
+	assert.equal(
+		checkStoryCodeSnippet(`import { Beat } from '../../../lib/ui/index.ts';`, dummyTaleStory),
+		'import:../../../lib/ui/index.ts',
+		'Boundary scanner must catch deep relative imports into src/lib/ui'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`import '../../../lib/ui/typography.css';`, dummyTaleStory),
+		'import:../../../lib/ui/typography.css',
+		'Boundary scanner must catch side-effect CSS imports'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`import fs from 'node:fs';`, dummyTaleStory),
+		'import:node:fs',
+		'Boundary scanner must catch node:* imports in Story/Engine'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`const w = innerWidth;`, dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must catch bare innerWidth'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`const w = cond ? window : null;`, dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must catch bare window in ternary expressions'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`let el: HTMLElement | null = null;`, dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must catch DOM type references like HTMLElement'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`const pkg = require('three');`, dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must catch CommonJS require()'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`const dir = process.cwd();`, dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must catch Node process global'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`const cs = getComputedStyle(el);`, dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must catch getComputedStyle'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`const w = self.innerWidth;`, dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must catch self.innerWidth'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`const x = localStorage.getItem('k');`, dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must catch localStorage'
+	);
+	assert.equal(
+		checkStoryCodeSnippet(`const ro = new ResizeObserver(() => {});`, dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must catch ResizeObserver'
+	);
+	assert.equal(
+		checkStoryCodeSnippet('const s = `width=${window.innerWidth}`;', dummyTaleStory),
+		'ui-or-dom',
+		'Boundary scanner must still scan code expressions inside template literals'
+	);
+	for (const badColor of [
+		`const c = '#ff00aa';`,
+		`const c = '#fade';`,
+		`const c = 'oklch(0.7 0.1 180)';`,
+		`const c = 'color: crimson';`,
+		`const c = 0xff00aa;`
+	]) {
+		assert.equal(
+			checkStoryCodeSnippet(badColor, dummyTaleStory),
+			'color',
+			`Boundary scanner must catch color literal: ${badColor}`
+		);
+	}
+	assert.equal(
+		scanTsLayerBoundary(`const c = 'crimson';`, path.join(engineDir, 'dummy.ts'), 'engine'),
+		'color',
+		'Engine scanner must catch standalone CSS named color strings'
+	);
+}
+
 for (const file of collectFiles(engineDir, ['.ts', '.js', '.mjs', '.css', '.svelte'])) {
 	const rel = path.relative(root, file).replace(/\\/g, '/');
 	assert.equal(
@@ -41,32 +728,26 @@ for (const file of collectFiles(engineDir, ['.ts', '.js', '.mjs', '.css', '.svel
 		`Engine must contain zero .svelte or .css UI files (${rel})`
 	);
 	const src = fs.readFileSync(file, 'utf8');
-	const hexString = src.match(/['"`]\s*#[0-9a-fA-F]{3,8}\b|\b0x[0-9a-fA-F]{6}\b/);
-	const cssColorFn = src.match(/\b(?:rgb|rgba|hsl|hsla)\s*\(/);
-	assert.equal(hexString, null, `Unexpected hex color literal "${hexString?.[0]}" in ${rel}`);
-	assert.equal(cssColorFn, null, `Unexpected CSS color function "${cssColorFn?.[0]}" in ${rel}`);
+	const violation = scanTsLayerBoundary(src, file, 'engine');
 	assert.equal(
-		/(?:from\s+|import\s*\(?\s*)['"`](?:\$lib(?:\/(?:ui|story))?|\.{1,2}\/(?:ui|story))(?:\/[^'"`]*)?['"`]/.test(
-			src
-		),
-		false,
-		`Engine file ${rel} must never import from $lib, $lib/ui, or $lib/story`
-	);
-	const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-	assert.equal(
-		/@fontsource|--font-|\bisMobile\b|\bTinkerPlace\b|\bTinkerControl\b/.test(src) ||
-			/(?<![.\w])(?:window|document)\./.test(codeOnly),
-		false,
-		`Engine file ${rel} must contain zero fonts, CSS font vars, window/document globals, isMobile checks, or UI Tinker types`
+		violation,
+		null,
+		`Engine file ${rel} violated pure Engine boundary (${violation})`
 	);
 }
 
-// Verify ALL Story & Scene files (`src/lib/story/` + dynamic `**/story.svelte.ts` & `**/scene.svelte.ts`) stay 100% UI-free & Video-ready
-const dynamicStoryAndSceneFiles = collectFiles(path.join(root, 'src/routes'), ['.ts']).filter(
-	(f) => f.endsWith('story.svelte.ts') || f.endsWith('scene.svelte.ts')
-);
+// Verify ALL Story, Scene & Tale helper files (`src/lib/story/`, `**/story.svelte.ts`, `**/scene.svelte.ts`, and `src/routes/tinkertales/**/*.{ts,mts,js,mjs}` excluding `ui-config.ts`) stay 100% UI-free & Video-ready
+const dynamicStoryAndSceneFiles = collectFiles(
+	path.join(root, 'src/routes'),
+	['.ts', '.mts', '.js', '.mjs']
+).filter((f) => {
+	const rel = path.relative(root, f).replace(/\\/g, '/');
+	if (f.endsWith('story.svelte.ts') || f.endsWith('scene.svelte.ts')) return true;
+	if (rel.startsWith('src/routes/tinkertales/') && !rel.endsWith('/ui-config.ts')) return true;
+	return false;
+});
 for (const file of [
-	...collectFiles(path.join(root, 'src/lib/story'), ['.ts', '.js', '.mjs', '.css', '.svelte']),
+	...collectFiles(storyDir, ['.ts', '.mts', '.js', '.mjs', '.css', '.svelte']),
 	...dynamicStoryAndSceneFiles
 ]) {
 	const rel = path.relative(root, file).replace(/\\/g, '/');
@@ -76,19 +757,11 @@ for (const file of [
 		`Story/Scene layer must contain zero .svelte or .css files (${rel})`
 	);
 	const src = fs.readFileSync(file, 'utf8');
-	const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+	const violation = checkStoryCodeSnippet(src, file);
 	assert.equal(
-		/(?:from\s+|import\s*\(?\s*)(?:['"`]\$lib['"`]|['"`](?:\$lib\/ui|\.{1,2}\/ui)(?:\/[^'"`]*)?['"`])/.test(
-			codeOnly
-		),
-		false,
-		`Story/Scene file ${rel} must import explicitly from $lib/engine or $lib/story (never $lib or $lib/ui)`
-	);
-	assert.equal(
-		/@fontsource|--font-|\btinkerPlace\b|\bcardPlace\b|\bMAX_TINKER_CONTROLS\b/.test(codeOnly) ||
-			/(?<![.\w])(?:window|document)\./.test(codeOnly),
-		false,
-		`Story/Scene file ${rel} must have zero font, CSS, DOM, or Web UI card-placement coupling`
+		violation,
+		null,
+		`Story/Scene file ${rel} violated pure Story/Engine boundary (${violation})`
 	);
 }
 
@@ -132,28 +805,22 @@ console.log('✓ 3-layer boundary verified ($lib/engine · $lib/story · $lib/ui
 				`Route ${rel} must use Scene timeline verbs instead of custom CSS @keyframes.`
 			);
 		}
-		if (/\.(?:ts|js|mjs)$/.test(file)) {
-			const hexString = src.match(/['"`]\s*#[0-9a-fA-F]{3,8}\b|\b0x[0-9a-fA-F]{6}\b/);
-			const cssColorFn = src.match(/\b(?:rgb|rgba|hsl|hsla)\s*\(/);
-			assert.equal(
-				hexString,
-				null,
-				`Scene ${rel} must use semantic ColorRoles instead of hex color "${hexString?.[0]}".`
-			);
-			assert.equal(
-				cssColorFn,
-				null,
-				`Scene ${rel} must use semantic ColorRoles instead of CSS color "${cssColorFn?.[0]}".`
+		if (/\.(?:ts|mts|js|mjs)$/.test(file)) {
+			const colorCheck = scanTsLayerBoundary(src, file, 'routeColorOnly');
+			assert.notEqual(
+				colorCheck,
+				'color',
+				`Route module ${rel} must use semantic ColorRoles instead of hardcoded color literals.`
 			);
 		}
 	}
 
 	for (const layerFile of ['WebGLLayer.svelte', 'VectorOverlay.svelte']) {
-		const src = fs.readFileSync(path.join(root, 'src/lib/ui', layerFile), 'utf8');
+		const src = stripComments(fs.readFileSync(path.join(root, 'src/lib/ui', layerFile), 'utf8'));
 		assert.equal(
-			/['"`]\s*#[0-9a-fA-F]{3,8}\b|\b0x[0-9a-fA-F]{6}\b/.test(src),
+			MARKUP_HEX_RE.test(src) || /\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lch|lab)\s*\(\s*[\d.]/.test(src),
 			false,
-			`${layerFile} must resolve colors strictly from Palette (zero hardcoded hex literals).`
+			`${layerFile} must resolve colors strictly from Palette (zero hardcoded color literals).`
 		);
 	}
 }
@@ -286,19 +953,28 @@ const vite = await createServer({
 	root,
 	cacheDir: 'node_modules/.vite-test',
 	logLevel: 'error',
-	server: { middlewareMode: true },
+	server: { middlewareMode: true, watch: null, hmr: false },
 	appType: 'custom'
 });
 
 try {
 	const engine = await vite.ssrLoadModule('/src/lib/engine/index.ts');
+	const compileBatchMod = await vite.ssrLoadModule('/src/lib/engine/compile-batch.svelte.ts');
 	const storyLib = await vite.ssrLoadModule('/src/lib/story/index.ts');
 	const glyphPathMod = await vite.ssrLoadModule('/src/lib/engine/glyph-path.ts');
 	const paletteMod = await vite.ssrLoadModule('/src/lib/ui/palette.ts');
+	const scrollPhases = await vite.ssrLoadModule('/src/lib/ui/scroll-phases.ts');
+	const deckContextMod = await vite.ssrLoadModule('/src/lib/ui/deck-context.ts');
 	const formulaPluginMod = await vite.ssrLoadModule('/src/lib/vite-formula-plugin.ts');
 	const showcaseMod = await vite.ssrLoadModule('/src/routes/engine/scene.svelte.ts');
 	const engineStoryMod = await vite.ssrLoadModule('/src/routes/engine/story.svelte.ts');
 	const engineUIMod = await vite.ssrLoadModule('/src/routes/engine/ui-config.ts');
+
+	const makeQuickScene = (title, ...shapes) => {
+		const s = new engine.Scene({ title });
+		if (shapes.length > 0) s.add(...shapes);
+		return s;
+	};
 
 	// Runtime check on `/engine`: every stock shape class + custom Actor is genuinely present in `showcase.scene.shapes`
 	{
@@ -968,7 +1644,7 @@ try {
 		assert.equal(grpTo.effectiveOpacity, 0, 'Backward seek to 0 hides target group');
 		assert.equal(aShared.effectiveOpacity, 1, 'Backward seek to 0 restores source part');
 
-		// C2. Round-trip `replace(A, B)` -> `replace(B, A)` AND `transformMatching(G1, G2)` -> `transformMatching(G2, G1)`
+		// Round-trip `replace(A, B)` -> `replace(B, A)` AND `transformMatching(G1, G2)` -> `transformMatching(G2, G1)`
 		// plus deferred pivot check & mixed-kind orientation matching!
 		const rtReplaceScene = new engine.Scene({ title: 'RoundTripReplace' });
 		const sqA = new engine.Rectangle(2, 2, { role: 'accent' });
@@ -1040,7 +1716,7 @@ try {
 			`Round-trip G2->G1 restored g1Curve center=${g1Curve.center()} & accent color=${finalG1Rgb}`
 		);
 
-		// C3. Live morph targets: (1) reader-tinkered target `Param` and (2) target `Group` moving in the same step
+		// Live morph targets: (1) reader-tinkered target `Param` and (2) target `Group` moving in the same step
 		const liveParamScene = new engine.Scene({ title: 'LiveTinkeredMorphTarget' });
 		const targetRadius = new engine.Param(1, { min: 0.5, max: 5 });
 		const startSq = new engine.Rectangle(2, 2, { role: 'accent' });
@@ -2070,9 +2746,6 @@ try {
 		// 11. NYT Scroll-Phase Table, Overlapping 150px Unwind, 920px Resize,
 		//     Tinker Scope + Dual Reference Viewports (1280x720 & 390x844), & A11y
 		// =========================================================================
-		const scrollPhases = await vite.ssrLoadModule('/src/lib/ui/scroll-phases.ts');
-		const deckContextMod = await vite.ssrLoadModule('/src/lib/ui/deck-context.ts');
-
 		const { story: story2, showcase: showcase2 } = engineStoryMod.createEngineStory();
 		const sc2 = showcase2.scene.build();
 		const beatInputs = sc2.beats.map((b, i) => ({
@@ -2275,6 +2948,7 @@ try {
 			};
 		};
 
+		const resolvedEngineUI = deckContextMod.resolveStoryUI(story3, engineUIMod.engineUI);
 		for (const beat of sc3.beats) {
 			sc3.seek(beat.endMs);
 
@@ -2292,9 +2966,10 @@ try {
 
 			const storyBeat = story3.beatAt(beat.index);
 			if (!storyBeat?.tinker?.length) continue;
-			const beatUi = engineUIMod.engineUI.beats?.[beat.id];
-			const place = beatUi?.tinker?.place ?? 'bottom-right';
-			const maxControls = beatUi?.tinker?.maxControls ?? deckContextMod.MAX_TINKER_CONTROLS;
+			const beatUi = resolvedEngineUI.beats[beat.id];
+			const place = beatUi.tinker.place;
+			const mobilePlace = beatUi.tinker.mobilePlace;
+			const maxControls = beatUi.tinker.maxControls;
 			assert.ok(
 				storyBeat.tinker.length <= maxControls,
 				`Beat "${beat.id}" must have at most ${maxControls} tinker controls (got ${storyBeat.tinker.length})`
@@ -2334,7 +3009,8 @@ try {
 							place,
 							storyBeat.tinker.length,
 							Boolean(storyBeat.tinkerPrompt),
-							hasWideSelect
+							hasWideSelect,
+							mobilePlace
 						);
 						const centerCovered =
 							box.cx >= reserved.left &&
@@ -2540,7 +3216,6 @@ try {
 					{
 						id: 'beatB',
 						prose: 'B',
-						carryOver: true,
 						tinker: [
 							{
 								kind: 'select',
@@ -2843,7 +3518,7 @@ try {
 			);
 		}
 
-		// 11R. Full 52-file review regression suite (#1–#11 + smaller bugs)
+		// 11R. Paper-mode CSS variable inheritance & scroll-phase table boundary checks
 		{
 			// #1. `.deck` redeclares all `--role-*` CSS custom properties so paperMix > 0 updates HTML/SVG roles
 			const deckSrc = fs.readFileSync(path.join(root, 'src/lib/ui/Deck.svelte'), 'utf8');
@@ -2860,7 +3535,45 @@ try {
 				assert.ok(deckSrc.includes(roleVar), `Deck.svelte .deck must redeclare ${roleVar} for paperMix inheritance`);
 			}
 
-			// #3. Window ending before 1 inside play(..., { runTime }) preserves full step duration
+			const wZeroTable = scrollPhases.buildScrollPhaseTable(
+				[
+					{ id: 'z', index: 0, weight: 0, startMs: 0, settledMs: 2000, endMs: 2000, hasTinker: false },
+					{ id: 'd', index: 1, weight: 1, startMs: 2000, settledMs: 4000, endMs: 4000, hasTinker: false }
+				],
+				1280,
+				720
+			);
+			assert.ok(
+				wZeroTable.rows[0].animEndY - wZeroTable.rows[0].animStartY <
+					wZeroTable.rows[1].animEndY - wZeroTable.rows[1].animStartY,
+				`weight: 0 must produce shorter animSpanPx than weight: 1`
+			);
+
+			let tkBeat = null;
+			let stepRes = scrollPhases.resolveScrollStep(desktopTable, (row1.animStartY + row1.animEndY) * 0.5, tkBeat);
+			assert.equal(stepRes.activeTinkerBeat, null, 'Before entering Tinker, activeTinkerBeat stays null');
+			stepRes = scrollPhases.resolveScrollStep(desktopTable, (row1.tinkerStartY + row1.tinkerEndY) * 0.5, stepRes.activeTinkerBeat);
+			assert.equal(stepRes.activeTinkerBeat, 1, 'Entering Tinker sets activeTinkerBeat = 1');
+			stepRes = scrollPhases.resolveScrollStep(desktopTable, desktopTable.rows[2].cardStartY + 60, stepRes.activeTinkerBeat);
+			assert.equal(stepRes.activeTinkerBeat, 1, 'Inside 150px unwind, activeTinkerBeat stays 1');
+			stepRes = scrollPhases.resolveScrollStep(desktopTable, desktopTable.rows[2].cardStartY + 180, stepRes.activeTinkerBeat);
+			assert.equal(stepRes.activeTinkerBeat, null, 'Past 150px unwind, activeTinkerBeat clears to null');
+
+			console.log(
+				'✓ NYT scroll-phase table, overlapping 150px unwind, 920px resize, Tinker scope (1280x720 & 390x844) & a11y verified'
+			);
+		}
+	}
+
+	// =========================================================================
+	// 12. Engine Timing, Multi-Step Transforms, 3-Tier Morphs & Formula Compiler
+	// =========================================================================
+	{
+		const { compileLatexFormula, transformFormulaSource } = formulaPluginMod;
+		const { story: story3, showcase: showcase3 } = engineStoryMod.createEngineStory();
+		const sc3 = showcase3.scene.build();
+		{
+			// Window ending before 1 inside play(..., { runTime }) preserves full step duration
 			const winScene = new engine.Scene({ title: 'WindowStepDuration' });
 			const winPt = new engine.Point([0, 0, 0]);
 			const winPt2 = new engine.Point([1, 0, 0]);
@@ -2987,34 +3700,8 @@ try {
 			const endZ = arcSurf.currentGrid()[0][0][2];
 			assert.ok(Math.abs(endZ - preJumpZ) < 0.05, `Surface arc morph with depth must not jump at end: 990ms=${preJumpZ}, 1000ms=${endZ}`);
 
-			// Smaller bugs: weight: 0 gets minimum span, resolveScrollStep state machine, post-build guard,
-			// memoized dualPolyhedron, reparented Group pivot invalidation, Axes yMax <= 0, combined activeClipPlanes
-			const wZeroTable = scrollPhases.buildScrollPhaseTable(
-				[
-					{ id: 'z', index: 0, weight: 0, startMs: 0, settledMs: 2000, endMs: 2000, hasTinker: false },
-					{ id: 'd', index: 1, weight: 1, startMs: 2000, settledMs: 4000, endMs: 4000, hasTinker: false }
-				],
-				1280,
-				720
-			);
-			assert.ok(
-				wZeroTable.rows[0].animEndY - wZeroTable.rows[0].animStartY <
-					wZeroTable.rows[1].animEndY - wZeroTable.rows[1].animStartY,
-				`weight: 0 must produce shorter animSpanPx than weight: 1`
-			);
-
-			// resolveScrollStep Tinker enter -> unwind -> clear state machine
-			let tkBeat = null;
-			let stepRes = scrollPhases.resolveScrollStep(desktopTable, (row1.animStartY + row1.animEndY) * 0.5, tkBeat);
-			assert.equal(stepRes.activeTinkerBeat, null, 'Before entering Tinker, activeTinkerBeat stays null');
-			stepRes = scrollPhases.resolveScrollStep(desktopTable, (row1.tinkerStartY + row1.tinkerEndY) * 0.5, stepRes.activeTinkerBeat);
-			assert.equal(stepRes.activeTinkerBeat, 1, 'Entering Tinker sets activeTinkerBeat = 1');
-			stepRes = scrollPhases.resolveScrollStep(desktopTable, desktopTable.rows[2].cardStartY + 60, stepRes.activeTinkerBeat);
-			assert.equal(stepRes.activeTinkerBeat, 1, 'Inside 150px unwind, activeTinkerBeat stays 1');
-			stepRes = scrollPhases.resolveScrollStep(desktopTable, desktopTable.rows[2].cardStartY + 180, stepRes.activeTinkerBeat);
-			assert.equal(stepRes.activeTinkerBeat, null, 'Past 150px unwind, activeTinkerBeat clears to null');
-
-			// Post-build mutation guard
+			// Post-build mutation guard, memoized dualPolyhedron, reparented Group pivot invalidation,
+			// Axes yMax <= 0, and combined ancestor + child activeClipPlanes
 			const builtScene = new engine.Scene({ title: 'BuiltGuard' });
 			builtScene.beat('b1').wait(0.2).build();
 			assert.throws(() => builtScene.add(new engine.Point()), /after scene\.build\(\)/);
@@ -3052,11 +3739,11 @@ try {
 			outerClipGrp.add(innerClipCirc);
 			assert.equal(innerClipCirc.activeClipPlanes.length, 2, 'Child and Group clipPlanes must combine');
 
-			// 11S. Round-2 regression guards (New Bugs #1-#8 + carry-over items)
+			// Return-wave emphasis verbs, warped Axes/NumberLine round-trip, & start-of-step camera framing
 			{
 				const compileLatexFormula = formulaPluginMod.compileLatexFormula;
 
-				// New #1: pulse(), indicate(), and wiggle() return to exact baseline even with monotonic rateFunc
+				// Return-wave emphasis verbs (pulse, indicate, wiggle) settle cleanly back to baseline even with monotonic rateFunc
 				const retScene = new engine.Scene({ title: 'ReturnWaveVerbs' });
 				const pCirc = new engine.Circle(1, { role: 'accent' });
 				const iCirc = new engine.Circle(1, { role: 'secondary' });
@@ -3096,7 +3783,7 @@ try {
 					`wiggle with rushInto must return to identity rotation, got ${wCirc.localQuat}`
 				);
 
-				// New #2: Point supports orbital rotate(), wiggle(), setIdleRotation(), and reactive `at` rotation
+				// Point supports orbital rotate(), wiggle(), setIdleRotation(), and reactive `at` rotation
 				const ptRotScene = new engine.Scene({ title: 'PointRotation' });
 				const orbitPt = new engine.Point([2, 0, 0]);
 				const atPt = new engine.Point([0, 0, 0], { at: () => [0, 3, 0] });
@@ -3116,7 +3803,7 @@ try {
 					`rotate(Point({ at: () => [0,3,0] }), PI/2, { about: ORIGIN }) must land at [-3,0,0], got ${atPt.worldPoint}`
 				);
 
-				// New #3: seek() resets general onIdle mutations (e.g. opacity) AND lets timeline tweens win (even past completed tweens!)
+				// seek() resets general onIdle mutations (e.g. opacity) AND lets timeline tweens win (even past completed tweens)
 				const idleScene = new engine.Scene({ title: 'IdleGeneralReset' });
 				const idleShape = new engine.Circle(1);
 				idleScene.add(idleShape).beat('b1');
@@ -3137,7 +3824,7 @@ try {
 				idleScene.seek(1200); // forward seek past already-completed opacity tween [0..1000]!
 				assert.ok(Math.abs(idleShape.opacity - 0.4) < 1e-5, `Forward seek past completed tween after onIdle must preserve 0.4, got ${idleShape.opacity}`);
 
-				// New #4: Shape-bound Line, Arrow, Brace, and AngleArc inside a warped Group are warped ONCE, not twice
+				// Shape-bound Line, Arrow, Brace, and AngleArc inside a warped Group are warped ONCE, not twice
 				const warpPtA = new engine.Point([0, 0, 0]);
 				const warpPtB = new engine.Point([1, 0, 0]);
 				const warpPtC = new engine.Point([0, 1, 0]);
@@ -3182,7 +3869,7 @@ try {
 					`NumberLine.fromStage(toStage([1.25])) inside warped Group must round-trip cleanly, got ${nlRoundTrip}`
 				);
 
-				// New #5: Compile-time state cache sees moveAlong's start-point snap AND seeking before step restores pre-step position
+				// Compile-time state cache sees moveAlong's start-point snap AND seeking before step restores pre-step position
 				const maCamScene = new engine.Scene({ title: 'MoveAlongFrameCamera' });
 				const maDot = new engine.Point([-5, -4, 0]);
 				const maTrack = new engine.Line([4, 3, 0], [6, 3, 0]);
@@ -3203,7 +3890,7 @@ try {
 					`Seeking before moveAlong step must keep dot at [-5,-4], got ${maDot.worldPoint}`
 				);
 
-				// New #7 & Carry-over #7: write() reuse throws; undocumented {{...}} shorthand no longer mangles nested braces
+				// write() reuse throws; nested LaTeX braces compile all numerator/radical/denominator glyphs cleanly
 				const wrReuseScene = new engine.Scene({ title: 'WriteReuse' });
 				const wrCurve = new engine.Circle(1);
 				const wrSpec = engine.write(wrCurve);
@@ -3217,13 +3904,13 @@ try {
 					`Nested double braces must compile all numerator/radical/denominator glyphs cleanly, got ${nestedBracesCompiled.parts.length} parts`
 				);
 
-				// New #8: Zero-length rotation axis throws across math & motion verbs
+				// Zero-length rotation axis throws across math & motion verbs
 				assert.throws(() => engine.rotatePoint3D([1, 0, 0], [0, 0, 0], 1), /non-zero/i);
 				assert.throws(() => engine.quatFromAxisAngle([0, 0, 0], 1), /non-zero/i);
 				assert.throws(() => engine.rotate(new engine.Circle(1), 1, { axis: [0, 0, 0] }), /non-zero/i);
 				assert.throws(() => engine.wiggle(new engine.Circle(1), { axis: [0, 0, 0] }), /non-zero/i);
 
-				// Carry-over #22: Non-linear FNV-1a Curve cache invalidates when opposing vertex shifts sum to 0
+				// Non-linear Murmur3 Curve cache invalidates when opposing vertex shifts sum to 0
 				let shiftDelta = 0;
 				const hashPts = [
 					[-1, 0, 0],
@@ -3246,7 +3933,7 @@ try {
 					'Opposing +2 / -2 vertex shifts in mutated array must invalidate FNV-1a Curve cache'
 				);
 
-				// Carry-over #24: Curve triangulation handles >20 inner holes without dropping triangles
+				// Curve triangulation handles >20 inner holes without dropping triangles
 				const bigOuter = engine.circlePoints(5, [0, 0, 0], 0, 48).points;
 				const manyHoles = Array.from({ length: 22 }, (_, idx) => {
 					const r = idx < 8 ? 1.5 : 3.2;
@@ -3258,7 +3945,7 @@ try {
 				const multiHoleTris = engine.triangulateCurvePieces([bigOuter, ...manyHoles]);
 				assert.ok(multiHoleTris.length > 200, `triangulateCurvePieces with 22 holes must return full mesh (${multiHoleTris.length} tris)`);
 
-				// Carry-over #26: Curve morph preserves mixed [closed, open] per-piece flags across an actual restore() -> morph() bridge
+				// Curve morph preserves mixed [closed, open] per-piece flags across a restore() -> morph() bridge
 				const mixedCurve = new engine.Curve(() => [
 					engine.circlePoints(1, [0, 0, 0], 0, 16),
 					{ points: engine.linePoints([-1, -2, 0], [1, -2, 0]), closed: false }
@@ -3298,7 +3985,7 @@ try {
 					`Open piece in mixed [closed, open] bridge morph must stay open: forms=${mixedCurve.forms.length}, start=${openPiece[0]}, end=${openPiece.at(-1)}`
 				);
 
-				// Carry-over #14 & #17: SpaceGrid scales x-tip with span & shift; VectorField transforms cleanly inside Group
+				// SpaceGrid scales x-tip with span & shift; VectorField transforms cleanly inside Group
 				const sg2 = new engine.SpaceGrid({ span: 2 }).shift([5, 0, 0]);
 				const xTip = sg2.resolveAttach('x-tip');
 				const expectedXTip = 5 + 2 * 0.95 + 0.105 * (2 / 3.8);
@@ -3317,7 +4004,7 @@ try {
 					`VectorField inside shifted Group must shift arrows cleanly to x=10, got ${vf.center()}`
 				);
 
-				// Carry-over #40: Param.tinker preserves fractional unwind weight (0 < tinkerWeight < 1)
+				// Param.tinker preserves fractional unwind weight (0 < tinkerWeight < 1)
 				const unwParam = new engine.Param(1, { min: 0, max: 10 });
 				unwParam.tinker(5);
 				unwParam.tinkerWeight = 0.4;
@@ -3349,7 +4036,7 @@ try {
 				const arcContours = glyphPathMod.parseGlyphPath2D('M10 0A10 10 0 1 1 -10 0A10 10 0 1110 0Z');
 				assert.ok(arcContours.length === 1 && arcContours[0].length >= 12, `SVG A elliptical arcs (including compressed 1110 flags) must subdivide into smooth circle points, got ${arcContours[0]?.length}`);
 
-				// 11T. Round-3 + Adversarial Diff Auditor regression guards
+				// 11T. Multi-beat Group pivots, cross-boundary warps, top-level delay scaling & triangulation invariants
 				// 1. Group step-start pivot re-anchoring across beats (rotate & pulse around live child center!)
 				const gpScene = new engine.Scene({ title: 'GroupStepStartPivot' });
 				const gpA = new engine.Point([0, 0, 0]);
@@ -3495,7 +4182,7 @@ try {
 					`Unfolded Cube net bounds (${flatCubeNet.bounds().width}) must be wider than folded Cube (${foldedCube.bounds().width})`
 				);
 
-				// 7. Scene.seek() runs onIdle(0, 0) AFTER updating Params at ms & resets wallTimeSec = 0
+				// 7. Scene.seek() runs onIdle(0, 0) AFTER updating Params at ms & resets beatIdleSec = 0
 				const idleParamScene = new engine.Scene({ title: 'IdleFreshParam' });
 				const ip = new engine.Param(0.2);
 				const ic = new engine.Circle(1, { opacity: 0.2 });
@@ -3508,9 +4195,9 @@ try {
 				idleParamScene.seek(0);
 				idleParamScene.tickIdle(1.0);
 				idleParamScene.tickIdle(1.2);
-				assert.ok(idleParamScene.wallTimeSec > 0);
+				assert.ok(idleParamScene.beatIdleSec > 0);
 				idleParamScene.seek(1000);
-				assert.equal(idleParamScene.wallTimeSec, 0, 'seek() must reset wallTimeSec to 0');
+				assert.equal(idleParamScene.beatIdleSec, 0, 'seek() must reset beatIdleSec to 0');
 				assert.ok(
 					Math.abs(ic.opacity - 0.8) < 1e-5,
 					`onIdle(0,0) during seek(1000) must read fresh ip.value=0.8, got ${ic.opacity}`
@@ -3557,8 +4244,8 @@ try {
 					/unvectorized <text> glyph/i
 				);
 
-				// 11U. First-time review verified fixes:
-				// (a) #1: Earlier Group pulse() steps keep their own step-start pivot after later child moves + pulses
+				// 11U. Multi-step Group scale/shift/pulse pivots, shared Param reset, frameCamera ordering & Actor SVG joints
+				// (a) Earlier Group pulse() steps keep their own step-start pivot after later child moves + pulses
 				{
 					const gpScene = new engine.Scene({ title: 'GroupMultiPulsePivot' });
 					const pLeft = new engine.Point([0, 0, 0]);
@@ -3579,49 +4266,114 @@ try {
 						Math.abs(pLeft.worldPoint[0] - -0.5) < 1e-4 && Math.abs(pRight.worldPoint[0] - 1.5) < 1e-4,
 						`Scrubbing back to Beat 1 pulse must still scale around [0.5,0,0] ([-0.5, +1.5]), got [${pLeft.worldPoint[0]}, ${pRight.worldPoint[0]}]`
 					);
+
+					// §2.1 combos: play(shift, scaleTo) === play(scaleTo, shift) === 5.5; fadeIn({shift})+pulse; wiggle after child moved
+					const mkShiftScale = (swap) => {
+						const sc = new engine.Scene({ title: swap ? 'ScaleShiftB' : 'ScaleShiftA' });
+						const a = new engine.Point([0, 0, 0]);
+						const b = new engine.Point([1, 0, 0]);
+						const g = new engine.Group(a, b);
+						sc.add(g);
+						void g.localPivot;
+						sc.beat('m').play(b.animate.moveTo([5, 0, 0], { runTime: 0.5 })); // live center = [2.5, 0, 0]
+						const sAnim = g.animate.shift([3, 0, 0], { runTime: 0.5 });
+						const kAnim = g.animate.scaleTo(2, { runTime: 0.5 });
+						sc.play(...(swap ? [kAnim, sAnim] : [sAnim, kAnim]));
+						sc.build();
+						sc.seek(1000);
+						return g.center()[0];
+					};
+					const cxA = mkShiftScale(false);
+					const cxB = mkShiftScale(true);
+					assert.ok(
+						Math.abs(cxA - 5.5) < 1e-4 && Math.abs(cxB - 5.5) < 1e-4,
+						`play(shift, scaleTo) and play(scaleTo, shift) on moved-child Group must both land at 5.5: got ${cxA} vs ${cxB}`
+					);
+
+					const fpScene = new engine.Scene({ title: 'FadePulseCombo' });
+					const fpA = new engine.Point([0, 0, 0]);
+					const fpB = new engine.Point([0, 1, 0]);
+					const fpGrp = new engine.Group(fpA, fpB, { presence: 0 });
+					fpScene.add(fpGrp);
+					void fpGrp.localPivot; // freezes initial localPivot at [0, 0.5, 0]
+					fpB.moveTo([0, 5, 0]); // live center = [0, 2.5, 0] along SAME Y axis as fadeIn shift!
+					fpScene.beat('fp').play(
+						engine.fadeIn(fpGrp, { shift: [0, 1, 0], runTime: 1, rateFunc: engine.linear }),
+						engine.pulse(fpGrp, 1.4, { runTime: 1, rateFunc: engine.thereAndBack })
+					);
+					fpScene.build();
+					// At peak pulse t=500ms: fadeIn shiftY is -0.5, and pulse(1.4) around [0, 2.5, 0] MUST NOT drift Y!
+					fpScene.seek(500);
+					assert.ok(
+						Math.abs(fpGrp.center()[0] - 0) < 1e-4 && Math.abs(fpGrp.center()[1] - 2.0) < 1e-4,
+						`Mid-pulse fadeIn({shift:[0,1,0]}) + pulse(1.4) at t=500ms must sit at [0, 2.0, 0] without pivot drift, got ${fpGrp.center()}`
+					);
+					fpScene.seek(1000);
+					assert.ok(
+						Math.abs(fpGrp.center()[0] - 0) < 1e-5 && Math.abs(fpGrp.center()[1] - 2.5) < 1e-5,
+						`fadeIn({shift}) + pulse on Group must settle at exact [0, 2.5, 0], got ${fpGrp.center()}`
+					);
+
+					const wigScene = new engine.Scene({ title: 'WiggleGroupMovedChild' });
+					const wA = new engine.Point([0, 0, 0]);
+					const wB = new engine.Point([1, 0, 0]);
+					const wGrp = new engine.Group(wA, wB);
+					wigScene.add(wGrp);
+					void wGrp.localPivot;
+					wigScene.beat('r').play(engine.rotate(wGrp, engine.PI / 3, { runTime: 0.5 }));
+					wigScene.beat('m').play(wB.animate.moveTo([5, 0, 0], { runTime: 0.5 }));
+					wigScene.beat('w').play(engine.wiggle(wGrp, { angleRad: 0.35, nWiggles: 3, runTime: 1 }));
+					wigScene.build();
+					wigScene.seek(1000);
+					const wigLiveCenter = [...wGrp.center()];
+					const baseBaselineDy = wB.worldPoint[1] - wA.worldPoint[1];
+					let sawActiveWiggleTilt = false;
+					// Probe non-nodal timestamps inside [1000, 2000]ms so sin(2π * 3 * u) is genuinely non-zero!
+					for (const t of [1000, 1085, 1250, 1415, 1750, 2000]) {
+						wigScene.seek(t);
+						if (Math.abs(wB.worldPoint[1] - wA.worldPoint[1] - baseBaselineDy) > 0.08) {
+							sawActiveWiggleTilt = true;
+						}
+						assert.ok(
+							Math.hypot(wGrp.center()[0] - wigLiveCenter[0], wGrp.center()[1] - wigLiveCenter[1]) < 1e-4,
+							`wiggle(Group) after prior rotate + child move must keep live center pinned at ${wigLiveCenter} across t=${t}ms, got ${wGrp.center()}`
+						);
+					}
+					assert.equal(sawActiveWiggleTilt, true, 'Wiggle test must sample non-zero wiggle tilt angles');
 				}
 
-				// (b) #2: Shared Param resets on direct beat jump by default, and carries over when carryOver: true
+				// (b) Shared Param always resets cleanly on direct beat jump (zero carryOver leak)
 				{
-					const coScene = new engine.Scene({ title: 'CarryOverChoice' });
+					const coScene = new engine.Scene({ title: 'SharedParamCleanReset' });
 					const pClean = new engine.Param(0.2, { min: 0, max: 1 });
-					const pCarry = new engine.Param(0.2, { min: 0, max: 1 });
 					const d = new engine.Point([0, 0, 0]);
 					coScene.add(d);
 					coScene.beat('a').wait(0.5);
 					coScene.beat('b').wait(0.5);
 					storyLib.defineStory({
-						title: 'CarryStory',
+						title: 'CleanResetStory',
 						scene: coScene,
 						beats: [
 							{
 								id: 'a',
 								prose: 'A',
-								tinker: [
-									{ kind: 'slider', param: pClean, target: d },
-									{ kind: 'slider', param: pCarry, target: d }
-								]
+								tinker: [{ kind: 'slider', param: pClean, target: d }]
 							},
 							{
 								id: 'b',
 								prose: 'B',
-								tinker: [
-									{ kind: 'slider', param: pClean, target: d },
-									{ kind: 'slider', param: pCarry, target: d, carryOver: true }
-								]
+								tinker: [{ kind: 'slider', param: pClean, target: d }]
 							}
 						]
 					});
 					coScene.build();
 					coScene.applyBeatParams(0, 1);
 					pClean.tinker(0.9);
-					pCarry.tinker(0.9);
 					coScene.applyBeatParams(1, 1); // direct jump Beat 0 -> Beat 1
-					assert.ok(Math.abs(pClean.value - 0.2) < 1e-5, `Default carryOver=false must reset on direct jump, got ${pClean.value}`);
-					assert.ok(Math.abs(pCarry.value - 0.9) < 1e-5, `Explicit carryOver=true must preserve override, got ${pCarry.value}`);
+					assert.ok(Math.abs(pClean.value - 0.2) < 1e-5, `Shared Param must reset on direct jump, got ${pClean.value}`);
 				}
 
-				// (c) #3: frameCamera + growFrom inside play() is 100% argument-order independent
+				// (c) frameCamera + growFrom inside play() is 100% argument-order independent
 				{
 					const ordA = new engine.Scene({ title: 'OrderA' });
 					const boxA = new engine.Rectangle(3, 2, { presence: 0 });
@@ -3661,9 +4413,34 @@ try {
 						Math.abs(maRev.camera.x - 4) < 0.05 && Math.abs(maRev.camera.y - 3) < 0.05,
 						`frameCamera before moveAlong must still frame moveAlong start [4,3]: got [${maRev.camera.x}, ${maRev.camera.y}]`
 					);
+
+					// Delayed frameCamera alongside growFrom still frames resting full box, and preserves pre-step shiftX
+					const delCam = new engine.Scene({ title: 'DelayedFrameCamera' });
+					const delBox = new engine.Rectangle(3, 2, { presence: 0 });
+					delCam.add(delBox).beat('d').play(
+						engine.growFrom(delBox, engine.ORIGIN, { runTime: 1 }),
+						delCam.frameCamera(delBox, { delay: 0.5, runTime: 0.5 })
+					);
+					delCam.build();
+					delCam.seek(1000);
+					assert.ok(
+						Math.abs(delCam.camera.zoom - ordA.camera.zoom) < 1e-5,
+						`Delayed frameCamera + growFrom must still frame full box (expected ${ordA.camera.zoom}, got ${delCam.camera.zoom})`
+					);
+
+					const shCam = new engine.Scene({ title: 'PreShiftedFrameCamera' });
+					const shBox = new engine.Rectangle(2, 1);
+					shBox.shiftX = 2.5;
+					shCam.add(shBox).beat('s').play(shCam.frameCamera(shBox, { runTime: 1 }));
+					shCam.build();
+					shCam.seek(1000);
+					assert.ok(
+						Math.abs(shCam.camera.x - 2.5) < 1e-4,
+						`frameCamera must preserve real pre-step shiftX=2.5, got camera.x=${shCam.camera.x}`
+					);
 				}
 
-				// (d) #4 & #7: Actor.fromSVG preserves relative part sizes/positions & Actor.joint supports nested parent
+				// (d) Actor.fromSVG preserves relative part sizes/positions & Actor.joint supports nested parent
 				{
 					const pc = engine.Actor.fromSVG('DesktopPC', {
 						screen: { d: 'M -10 -12 L 10 -12 L 10 0 L -10 0 Z', role: 'secondary' },
@@ -3693,7 +4470,7 @@ try {
 					);
 				}
 
-				// (e) #5 & #6: MathJax macro isolation across formulas & \tag{} empty-glyph error
+				// (e) MathJax macro isolation across formulas & \tag{} empty-glyph error
 				{
 					const withMacro = compileLatexFormula(String.raw`\newcommand{\tkLeakTest}{x^2}\tkLeakTest`);
 					assert.ok(withMacro.parts.length >= 2);
@@ -3708,15 +4485,197 @@ try {
 					);
 				}
 
-				// (f) #11 & settable cardless beat: seek(NaN), frameCamera([]), samples=1, hasCard: false
+				// (f) Edge guards, Axes in moved Group, Solid flat-net explode, & cardless beat phase tables
 				{
 					const gScene = new engine.Scene({ title: 'EdgeGuards' });
 					gScene.beat('g').wait(0.5);
 					gScene.build();
 					assert.throws(() => gScene.seek(Number.NaN), /finite timestamp/i);
 					assert.throws(() => gScene.frameCamera([]), /at least one target/i);
+					assert.throws(() => gScene.frameCamera(new engine.Group()), /no geometry/i);
 					const minCirc = engine.circlePoints(1, engine.ORIGIN, 0, 1);
 					assert.ok(minCirc.points.length === 2 && minCirc.points.every((p) => p.every(Number.isFinite)));
+
+					// Actor.fromSVG center-only override keeps sharedScale; svgPathPoints post-Z subpath start
+					const badgePc = engine.Actor.fromSVG('BadgePC', {
+						screen: { d: 'M -10 -10 L 10 -10 L 10 10 L -10 10 Z' },
+						led: { d: 'M -1 -1 L 1 -1 L 1 1 L -1 1 Z', center: [0, -0.5, 0] }
+					});
+					assert.ok(
+						badgePc.part('led').bounds().width < badgePc.part('screen').bounds().width * 0.2,
+						`Actor.fromSVG center-only override must keep sharedScale (led=${badgePc.part('led').bounds().width}, screen=${badgePc.part('screen').bounds().width})`
+					);
+					const postZ = engine.svgPathPoints('M 0 0 L 2 0 L 2 2 Z L 4 0');
+					assert.equal(postZ.length, 2, 'svgPathPoints after Z must emit second piece');
+					assert.ok(
+						postZ[1].points.length === 2 &&
+							Math.abs(postZ[1].points[0][0] - postZ[0].points[0][0]) < 1e-5,
+						'svgPathPoints draw command after Z must start from closed subpath startX/startY'
+					);
+
+					// Axes.plot inside a moved parent Group does not double-apply parent Group transform
+					const axGrpScene = new engine.Scene({ title: 'AxesInMovedGroup' });
+					const axInGrp = new engine.Axes({ xRange: [0, 2], yRange: [0, 4], xLength: 2, yLength: 2, origin: [0, 0, 0] });
+					const axPlot = axInGrp.plot((x) => x * x);
+					const hostGrp = new engine.Group(axInGrp, axPlot, { position: [3, 1, 0] });
+					axGrpScene.add(hostGrp).beat('ax').wait(0.2);
+					axGrpScene.build();
+					axGrpScene.seek(100);
+					const stageAt0 = axInGrp.toStage([0, 0, 0]);
+					assert.ok(
+						Math.hypot(axPlot.pointAt(0)[0] - stageAt0[0], axPlot.pointAt(0)[1] - stageAt0[1]) < 1e-4,
+						`Axes.plot inside moved Group must match axes.toStage([0,0]): plot=${axPlot.pointAt(0)}, axes=${stageAt0}`
+					);
+
+					// Solid fold=0 + explode=0.5 expands flat net radially in XZ without non-90° vertical tearing
+					const octFlatBase = new engine.Solid('Octahedron', { fold: 0, explode: 0 });
+					const octFlatExplode = new engine.Solid('Octahedron', { fold: 0, explode: 0.5 });
+					assert.ok(
+						octFlatExplode.bounds().height < 1e-3 &&
+							octFlatExplode.bounds().width > octFlatBase.bounds().width + 0.5 &&
+							octFlatExplode.bounds().depth > octFlatBase.bounds().depth + 0.5,
+						`Octahedron(fold=0, explode=0.5) must stay coplanar in XZ and expand radially beyond explode=0: base=${JSON.stringify(octFlatBase.bounds())}, exploded=${JSON.stringify(octFlatExplode.bounds())}`
+					);
+					const cubeFlatBase = new engine.Solid('Cube', { fold: 0, explode: 0 });
+					const cubeFlatExplode = new engine.Solid('Cube', { fold: 0, explode: 0.5 });
+					assert.ok(
+						cubeFlatExplode.bounds().height < 1e-3 &&
+							cubeFlatExplode.bounds().depth > cubeFlatBase.bounds().depth + 0.7,
+						`Cube(fold=0, explode=0.5) must separate petals radially along both X and Z: baseDepth=${cubeFlatBase.bounds().depth}, explodedDepth=${cubeFlatExplode.bounds().depth}`
+					);
+
+					const strEaseScene = new engine.Scene({ title: 'StringEaseAndPreBeat' });
+					const seBox = new engine.Rectangle(2, 2);
+					strEaseScene.add(seBox).wait(0.4); // pre-beat setup span [0, 400ms)
+					strEaseScene.beat('first').play(engine.pulse(seBox, 2.0, { runTime: 1, rateFunc: 'inQuad' }));
+					strEaseScene.build();
+					strEaseScene.seek(200);
+					assert.equal(strEaseScene.activeBeatIndex, -1, 'Before first beat startMs, activeBeatIndex must be -1');
+					strEaseScene.seek(650); // t=0.25 into 1s pulse -> rising(2*0.25) = inQuad(0.5) = 0.25 -> scale = 1.25
+					assert.ok(
+						Math.abs(seBox.scale - 1.25) < 1e-3,
+						`pulse(..., { rateFunc: 'inQuad' }) at quarter time must evaluate inQuad(0.5)=0.25 -> scale 1.25, got ${seBox.scale}`
+					);
+
+					// StoryUIConfig validation, custom stageDim smooth 35% lift, formula \class whitespace & tale formula.svelte.ts transform
+					assert.throws(
+						() => deckContextMod.resolveStoryUI(story3, { beats: { nonexistentBeat: {} } }),
+						/unknown beat id "nonexistentBeat"/i
+					);
+					assert.throws(
+						() => compileLatexFormula(String.raw`\class{two words}{x}`),
+						/single identifier without spaces/i
+					);
+					const taleFormulaOut = formulaPluginMod.transformFormulaSource(
+						'import { Formula } from "$lib/engine";\nexport const f = new Formula(String.raw`x + 1`);',
+						'/repo/src/routes/tinkertales/demo/formula.svelte.ts',
+						new Map(),
+						(_pos, msg) => {
+							throw new Error(msg);
+						}
+					);
+					assert.ok(
+						taleFormulaOut && taleFormulaOut.includes('__tkFormula'),
+						'transformFormulaSource must transform tale files named formula.svelte.ts outside lib/engine/'
+					);
+
+					// Real determinism sweep with active Tinker geometry mutation (`faceExplode`) + advancing `tickIdle` rotation
+					const eulerEndMs = sc3.beats[8].endMs;
+					sc3.seek(eulerEndMs, { beatIndex: 8 });
+					sc3.applyBeatParams(8, 1);
+					const baseSolidWidth = showcase3.polySolid.bounds().width;
+					const baseCornerWorld = [...showcase3.polySolid.transformPoint([1, 0.5, -0.3])];
+
+					const advanceEulerIdleAndSample = () => {
+						showcase3.faceExplode.tinker(0.55);
+						sc3.tickIdle(0);
+						for (let step = 1; step <= 10; step++) sc3.tickIdle(step * 0.04); // advances beatIdleSec to 0.40s
+						return {
+							idleSec: sc3.beatIdleSec,
+							width: showcase3.polySolid.bounds().width,
+							corner: [...showcase3.polySolid.transformPoint([1, 0.5, -0.3])]
+						};
+					};
+
+					// Pass 1: Direct jump from t = 0
+					sc3.seek(0);
+					sc3.seek(eulerEndMs, { beatIndex: 8 });
+					sc3.applyBeatParams(8, 1);
+					const snapDirect = advanceEulerIdleAndSample();
+					assert.ok(snapDirect.idleSec >= 0.39, `tickIdle must genuinely advance beatIdleSec (got ${snapDirect.idleSec})`);
+					assert.ok(
+						snapDirect.width > baseSolidWidth + 0.5,
+						`faceExplode.tinker(0.55) must expand polySolid bounds (${baseSolidWidth} -> ${snapDirect.width})`
+					);
+					assert.ok(
+						Math.hypot(
+							snapDirect.corner[0] - baseCornerWorld[0],
+							snapDirect.corner[1] - baseCornerWorld[1],
+							snapDirect.corner[2] - baseCornerWorld[2]
+						) > 0.04,
+						`tickIdle on Beat 'euler' must genuinely rotate polySolid corner (${baseCornerWorld} -> ${snapDirect.corner})`
+					);
+
+					// Pass 2: Forward walk across all beats with intermediate Beat 0 tinker + unwind
+					showcase3.faceExplode.reset();
+					sc3.applyBeatParams(null, 0);
+					sc3.seek(sc3.beats[0].endMs, { beatIndex: 0 });
+					sc3.applyBeatParams(0, 1);
+					showcase3.halfSpan.tinker(2.4);
+					for (let b = 1; b <= 8; b++) {
+						sc3.seek(sc3.beats[b].startMs + 100, { beatIndex: b });
+						sc3.applyBeatParams(b, 0);
+						sc3.seek(sc3.beats[b].endMs, { beatIndex: b });
+					}
+					sc3.applyBeatParams(8, 1);
+					const snapFwd = advanceEulerIdleAndSample();
+
+					// Pass 3: Backward scrub from end into earlier beats and back to Beat 8
+					showcase3.faceExplode.reset();
+					sc3.seek(sc3.beats[6].endMs, { beatIndex: 6 });
+					sc3.seek(sc3.beats[3].startMs + 250, { beatIndex: 3 });
+					sc3.seek(eulerEndMs, { beatIndex: 8 });
+					sc3.applyBeatParams(8, 1);
+					const snapBwd = advanceEulerIdleAndSample();
+
+					assert.ok(
+						Math.abs(snapDirect.width - snapFwd.width) < 1e-6 &&
+							Math.abs(snapDirect.width - snapBwd.width) < 1e-6 &&
+							Math.hypot(
+								snapDirect.corner[0] - snapFwd.corner[0],
+								snapDirect.corner[1] - snapFwd.corner[1],
+								snapDirect.corner[2] - snapFwd.corner[2]
+							) < 1e-6 &&
+							Math.hypot(
+								snapDirect.corner[0] - snapBwd.corner[0],
+								snapDirect.corner[1] - snapBwd.corner[1],
+								snapDirect.corner[2] - snapBwd.corner[2]
+							) < 1e-6,
+						`Direct, forward, and backward seeks with active tinker + idle rotation must match identically: direct=${JSON.stringify(snapDirect)}, fwd=${JSON.stringify(snapFwd)}, bwd=${JSON.stringify(snapBwd)}`
+					);
+					showcase3.faceExplode.reset();
+					showcase3.halfSpan.reset();
+					sc3.applyBeatParams(null, 0);
+					sc3.seek(eulerEndMs, { beatIndex: 8 });
+					assert.ok(
+						sc3.beatIdleSec >= 0.39,
+						'Re-seeking identical (ms, beatIndex) during Tinker dwell preserves smooth idle spin'
+					);
+					sc3.seek(eulerEndMs - 100, { beatIndex: 8 });
+					assert.equal(sc3.beatIdleSec, 0, 'Seeking a new timestamp after idle rotation must reset beatIdleSec to 0');
+					sc3.seek(eulerEndMs, { beatIndex: 8 });
+
+					const customDimTable = scrollPhases.buildScrollPhaseTable(
+						[{ id: 'd0', index: 0, weight: 1, startMs: 0, settledMs: 500, endMs: 1000, hasCard: true, stageDim: 0.3, hasTinker: false }],
+						1280,
+						720
+					);
+					const midExitY = customDimTable.rows[0].cardEndY * 0.6; // exitFrac = 0.6 (between 0.35 and 0.72!)
+					const dimAt60 = scrollPhases.evaluateScrollPhase(customDimTable, midExitY, null).stageDim;
+					assert.ok(
+						dimAt60 > 0.05 && dimAt60 < 0.25,
+						`Custom stageDim=0.3 must start lifting at 35% card exit (at 60% got ${dimAt60}, not stuck at 0.3)`
+					);
 
 					const cardlessTable = scrollPhases.buildScrollPhaseTable(
 						[
@@ -3736,11 +4695,1567 @@ try {
 					assert.equal(midCardless.phase, 'anim');
 					assert.ok(midCardless.timelineMs > 0);
 				}
+
+				// Scale-to-zero recovery, non-morphable glide scale, 3-tier morph profiles, & Formula compiler edge cases:
+				// (a) Scale-to-zero recovery (`2 -> 0 -> 1`, `saveState -> 0 -> restore`, `0 -> growFrom`) on leaf & moved-child Group
+				{
+					const zScene = new engine.Scene({ title: 'ScaleZeroRecovery' });
+					const zLeaf = new engine.Rectangle(2, 1, { scale: 2 });
+					const zA = new engine.Point([0, 0, 0]);
+					const zB = new engine.Point([1, 0, 0]);
+					const zGrp = new engine.Group(zA, zB, { scale: 2 });
+					zScene.add(zLeaf, zGrp);
+					zGrp.freezePivot(); // freezes localPivot at [0.5, 0, 0] so moving zB exercises scaleOffsets!
+					zB.moveTo([4, 0, 0]); // zA.world = -0.5, zB.world = 4.0 -> span0 = 4.5, center0 = 1.75
+					const span0 = zB.worldPoint[0] - zA.worldPoint[0];
+					const initialGrpCenterX = (zA.worldPoint[0] + zB.worldPoint[0]) * 0.5;
+					zLeaf.saveState();
+					zGrp.saveState();
+					zScene.beat('shrink').play(
+						zLeaf.animate.scaleTo(0, { runTime: 1, rateFunc: engine.linear }),
+						zGrp.animate.scaleTo(0, { runTime: 1, rateFunc: engine.linear })
+					);
+					zScene.beat('regrow').play(
+						zLeaf.animate.scaleTo(1, { runTime: 1, rateFunc: engine.linear }),
+						zGrp.animate.scaleTo(1, { runTime: 1, rateFunc: engine.linear })
+					);
+					zScene.beat('shrinkAgain').play(
+						zLeaf.animate.scaleTo(0, { runTime: 0.5, rateFunc: engine.linear }),
+						zGrp.animate.scaleTo(0, { runTime: 0.5, rateFunc: engine.linear })
+					);
+					zScene.beat('restoreSaved').play(
+						engine.restore(zLeaf, { runTime: 0.5, rateFunc: engine.linear }),
+						engine.restore(zGrp, { runTime: 0.5, rateFunc: engine.linear })
+					);
+					zScene.build();
+					assert.ok(zGrp.scaleOffsets.length >= 3, 'Moved-child Group must exercise non-zero scaleOffsets');
+
+					const sampleZ = (ms) => {
+						zScene.seek(ms);
+						return [
+							zLeaf.scale,
+							zLeaf.bounds().width,
+							zGrp.scale,
+							(zA.worldPoint[0] + zB.worldPoint[0]) * 0.5,
+							zB.worldPoint[0] - zA.worldPoint[0]
+						];
+					};
+					const zTimes = [0, 500, 1000, 1500, 2000, 2500, 2750, 3000];
+					const zFwd = zTimes.map(sampleZ);
+					const zBwd = [...zTimes].reverse().map(sampleZ).reverse();
+
+					assert.ok(Math.abs(zFwd[0][0] - 2) < 1e-5 && Math.abs(zFwd[0][2] - 2) < 1e-5, `t=0 scale must be 2, got ${zFwd[0]}`);
+					assert.ok(
+						Math.abs(zFwd[2][0] - 0) < 1e-5 &&
+							Math.abs(zFwd[2][2] - 0) < 1e-5 &&
+							Math.abs(zFwd[2][3] - initialGrpCenterX) < 1e-4 &&
+							Math.abs(zFwd[2][4] - 0) < 1e-5,
+						`t=1000 scaleTo(0) must pinch cleanly onto Group center=${initialGrpCenterX}, got ${zFwd[2]}`
+					);
+					assert.ok(
+						Math.abs(zFwd[4][0] - 1) < 1e-5 &&
+							Math.abs(zFwd[4][1] - 2) < 1e-4 &&
+							Math.abs(zFwd[4][2] - 1) < 1e-5 &&
+							Math.abs(zFwd[4][3] - initialGrpCenterX) < 1e-4 &&
+							Math.abs(zFwd[4][4] - span0 * 0.5) < 1e-4,
+						`t=2000 regrow after scaleTo(0) must recover scale=1, span=${span0 * 0.5} & center=${initialGrpCenterX}: got ${zFwd[4]}`
+					);
+					assert.ok(
+						Math.abs(zFwd[7][0] - 2) < 1e-5 &&
+							Math.abs(zFwd[7][2] - 2) < 1e-5 &&
+							Math.abs(zFwd[7][3] - initialGrpCenterX) < 1e-4 &&
+							Math.abs(zFwd[7][4] - span0) < 1e-4,
+						`t=3000 restore() after scaleTo(0) must recover saved scale=2 & span=${span0}: got ${zFwd[7]}`
+					);
+					for (let idx = 0; idx < zTimes.length; idx++) {
+						for (let col = 0; col < 5; col++) {
+							assert.ok(
+								Math.abs(zFwd[idx][col] - zBwd[idx][col]) < 1e-6,
+								`scaleTo(0) forward vs backward mismatch at t=${zTimes[idx]}ms col=${col}: ${zFwd[idx][col]} vs ${zBwd[idx][col]}`
+							);
+						}
+					}
+
+					// scaleTo(0) -> growFrom brings shape back cleanly to full scale & presence
+					const zgScene = new engine.Scene({ title: 'ScaleZeroThenGrowFrom' });
+					const zgBox = new engine.Rectangle(3, 2);
+					zgScene.add(zgBox);
+					zgScene.beat('vanish').play(zgBox.animate.scaleTo(0, { runTime: 0.5 }));
+					zgScene.beat('reappear').play(engine.growFrom(zgBox, [-2, 0, 0], { runTime: 0.5 }));
+					zgScene.build();
+					zgScene.seek(1000);
+					assert.ok(
+						Math.abs(zgBox.presence - 1) < 1e-5 &&
+							Math.abs(zgBox.scale - 1) < 1e-5 &&
+							Math.abs(zgBox.bounds().width - 3) < 1e-4 &&
+							Math.hypot(zgBox.center()[0], zgBox.center()[1]) < 1e-4,
+						`scaleTo(0) followed by growFrom must end visible at scale=1, width=3, center=[0,0]: got presence=${zgBox.presence}, scale=${zgBox.scale}, width=${zgBox.bounds().width}, center=${zgBox.center()}`
+					);
+
+					// Moved-child Group: scaleTo(0) -> growFrom AND scaleTo(0) -> animate.set({ scale: 1 }) land at exact [0, 5] (not [2, 7])
+					for (const mode of ['growFrom', 'setScale']) {
+						const mgScene = new engine.Scene({ title: `MovedGroupAfterZero_${mode}` });
+						const mgA = new engine.Point([0, 0, 0]);
+						const mgB = new engine.Point([1, 0, 0]);
+						const mgGrp = new engine.Group(mgA, mgB);
+						mgScene.add(mgGrp);
+						mgGrp.freezePivot(); // freezes localPivot at [0.5, 0, 0]
+						mgB.moveTo([5, 0, 0]); // live points at [0, 5], rawStepPivot = [2.5, 0, 0]
+						mgScene.beat('z').play(mgGrp.animate.scaleTo(0, { runTime: 0.5, rateFunc: engine.linear }));
+						mgScene
+							.beat('back')
+							.play(
+								mode === 'growFrom'
+									? engine.growFrom(mgGrp, engine.ORIGIN, { runTime: 0.5, rateFunc: engine.linear })
+									: mgGrp.animate.set({ scale: 1 }, { runTime: 0.5, rateFunc: engine.linear })
+							);
+						mgScene.build();
+						mgScene.seek(1000);
+						assert.ok(
+							Math.abs(mgA.worldPoint[0] - 0) < 1e-4 && Math.abs(mgB.worldPoint[0] - 5) < 1e-4,
+							`Moved-child Group scaleTo(0) -> ${mode} must land points at [0, 5], got [${mgA.worldPoint[0]}, ${mgB.worldPoint[0]}]`
+						);
+						mgScene.seek(500);
+						mgScene.seek(1000);
+						assert.ok(
+							Math.abs(mgA.worldPoint[0] - 0) < 1e-4 && Math.abs(mgB.worldPoint[0] - 5) < 1e-4,
+							`Backward/forward seek on moved-child Group scaleTo(0) -> ${mode} must stay at [0, 5]`
+						);
+					}
+				}
+
+				// (b) Direct scale writes (`scaleTo -> animate.set({ scale }) -> pulse` & `scaleTo -> transformMatching`) are 100% seek-order invariant
+				{
+					const dsScene = new engine.Scene({ title: 'DirectScaleDeterminism' });
+					const dsBox = new engine.Rectangle(2, 1);
+					dsScene.add(dsBox);
+					dsScene.beat('s1').play(dsBox.animate.scaleTo(2, { runTime: 1, rateFunc: engine.linear }));
+					dsScene.beat('s2').play(dsBox.animate.set({ scale: 3 }, { runTime: 1, rateFunc: engine.linear }));
+					dsScene.beat('s3').play(engine.pulse(dsBox, 1.5, { runTime: 1, rateFunc: engine.thereAndBack }));
+					dsScene.build();
+
+					const dsTimes = [0, 500, 1000, 1500, 2000, 2500, 3000];
+					const dsFwd = dsTimes.map((t) => (dsScene.seek(t), dsBox.scale));
+					const dsBwd = [...dsTimes].reverse().map((t) => (dsScene.seek(t), dsBox.scale)).reverse();
+					assert.ok(Math.abs(dsFwd[2] - 2) < 1e-5, `After scaleTo(2), scale must be 2 (got ${dsFwd[2]})`);
+					assert.ok(Math.abs(dsFwd[4] - 3) < 1e-5, `After set({scale:3}), scale must be 3 (got ${dsFwd[4]})`);
+					assert.ok(Math.abs(dsFwd[5] - 4.5) < 1e-5, `At peak of pulse(1.5) from scale=3, scale must be 4.5 (got ${dsFwd[5]})`);
+					assert.ok(Math.abs(dsFwd[6] - 3) < 1e-5, `After pulse settles, scale must return to 3 (got ${dsFwd[6]})`);
+					for (let i = 0; i < dsTimes.length; i++) {
+						assert.ok(
+							Math.abs(dsFwd[i] - dsBwd[i]) < 1e-6,
+							`scaleTo -> set({scale}) -> pulse forward vs backward mismatch at t=${dsTimes[i]}ms: ${dsFwd[i]} vs ${dsBwd[i]}`
+						);
+					}
+
+					const tmScaleScene = new engine.Scene({ title: 'ScaleThenTransformMatching' });
+					const srcPart = new engine.Circle(1, { key: 'shared' });
+					const dstPart = new engine.Rectangle(1, 1, { key: 'shared' });
+					const srcGrp = new engine.Group(srcPart);
+					const dstGrp = new engine.Group(dstPart, { presence: 0 });
+					tmScaleScene.add(srcGrp, dstGrp);
+					tmScaleScene.beat('k').play(srcPart.animate.scaleTo(2, { runTime: 1, rateFunc: engine.linear }));
+					tmScaleScene.beat('tm').play(engine.transformMatching(srcGrp, dstGrp, { runTime: 1, rateFunc: engine.linear }));
+					tmScaleScene.build();
+
+					const tmTimes = [0, 500, 1000, 1460, 1950, 2000];
+					const sampleTm = (t) => {
+						tmScaleScene.seek(t);
+						return [srcPart.bounds().width, srcPart.effectiveOpacity, dstPart.effectiveOpacity];
+					};
+					const tmFwd = tmTimes.map(sampleTm);
+					const tmBwd = [...tmTimes].reverse().map(sampleTm).reverse();
+					// Prove sampled values genuinely change across scaleTo(2) (width 2 -> 4), mid-morph (4 -> ~2.5), and handoff!
+					assert.ok(
+						Math.abs(tmFwd[2][0] - 4) < 0.05 &&
+							tmFwd[3][0] < 3.2 &&
+							tmFwd[3][0] > 1.8 &&
+							tmFwd[5][1] < 1e-4 &&
+							Math.abs(tmFwd[5][2] - 1) < 1e-4,
+						`transformMatching after scaleTo(2) must actively morph srcPart width 4 -> 1 and hand off to dstPart: ${JSON.stringify(tmFwd)}`
+					);
+					for (let i = 0; i < tmTimes.length; i++) {
+						for (let c = 0; c < 3; c++) {
+							assert.ok(
+								Math.abs(tmFwd[i][c] - tmBwd[i][c]) < 1e-6,
+								`scaleTo -> transformMatching forward vs backward mismatch at t=${tmTimes[i]}ms col=${c}: ${tmFwd[i][c]} vs ${tmBwd[i][c]}`
+							);
+						}
+					}
+				}
+
+				// (c) Ancestor Group growFrom + delayed child frameCamera, and moveTo + frameCamera vs Bounds3D destination framing
+				{
+					const ancCamScene = new engine.Scene({ title: 'AncestorGrowFromChildFrameCam' });
+					const childBox = new engine.Rectangle(3, 2);
+					const parentGrp = new engine.Group(childBox, { presence: 0 });
+					ancCamScene.add(parentGrp).beat('ag').play(
+						engine.growFrom(parentGrp, engine.ORIGIN, { runTime: 1 }),
+						ancCamScene.frameCamera(childBox, { delay: 0.5, runTime: 0.5 })
+					);
+					ancCamScene.build();
+					ancCamScene.seek(1000);
+					assert.ok(
+						ancCamScene.camera.zoom < 3.0,
+						`Delayed frameCamera(child) while parent Group runs growFrom must frame resting child (zoom=${ancCamScene.camera.zoom}, not clamped 3.5)`
+					);
+
+					const mvCamStart = new engine.Scene({ title: 'MoveToFrameCamStart' });
+					const mvDot = new engine.Point([0, 0, 0]);
+					mvCamStart.add(mvDot).beat('m').play(
+						mvDot.animate.moveTo([6, 4, 0], { runTime: 1 }),
+						mvCamStart.frameCamera(mvDot, { runTime: 1 })
+					);
+					mvCamStart.build();
+					mvCamStart.seek(1000);
+					assert.ok(
+						Math.hypot(mvCamStart.camera.x, mvCamStart.camera.y) < 1e-3,
+						`play(moveTo, frameCamera(shape)) frames start-of-tween bounds [0,0], got [${mvCamStart.camera.x}, ${mvCamStart.camera.y}]`
+					);
+
+					const mvCamDest = new engine.Scene({ title: 'MoveToFrameCamBoundsDest' });
+					const mvDot2 = new engine.Point([0, 0, 0]);
+					const destBounds = engine.boundsFromPoints([
+						[5, 3, 0],
+						[7, 5, 0]
+					]);
+					mvCamDest.add(mvDot2).beat('m').play(
+						mvDot2.animate.moveTo([6, 4, 0], { runTime: 1 }),
+						mvCamDest.frameCamera(destBounds, { runTime: 1 })
+					);
+					mvCamDest.build();
+					mvCamDest.seek(1000);
+					assert.ok(
+						Math.hypot(mvCamDest.camera.x - 6, mvCamDest.camera.y - 4) < 1e-3,
+						`play(moveTo, frameCamera(destBounds)) frames destination [6,4], got [${mvCamDest.camera.x}, ${mvCamDest.camera.y}]`
+					);
+				}
+
+				// (d) Formula \ref/\eqref, \class{x#1} ban, non-shifting x + \class{k}{x} + x numbering, \class{tk-}, and .mts transform
+				{
+					assert.throws(
+						() => compileLatexFormula(String.raw`x = 1 \quad \ref{eq1}`),
+						/cross-references.*not supported/i,
+						'\\ref{...} must throw at compile time instead of rendering ???'
+					);
+					assert.throws(
+						() => compileLatexFormula(String.raw`\eqref{eq1}`),
+						/cross-references.*not supported/i,
+						'\\eqref{...} must throw at compile time instead of rendering ???'
+					);
+					assert.throws(
+						() => compileLatexFormula(String.raw`\class{x#1}{y}`),
+						/must not contain "#"/i,
+						'\\class key containing # must throw at compile time'
+					);
+					const nonShifted = compileLatexFormula(String.raw`x + \class{k}{x} + x`);
+					assert.deepEqual(
+						nonShifted.parts.map((p) => p.key),
+						['x#1', '+#1', 'k', '+#2', 'x#3'],
+						'Explicit \\class{k}{x} in middle must not renumber trailing x#3 down to x#2'
+					);
+					const tkKeyPayload = compileLatexFormula(String.raw`\class{tk-}{x} + \class{tk-a}{y} + \class{a}{z}`);
+					const tkKeys = tkKeyPayload.parts.map((p) => p.key);
+					assert.ok(
+						tkKeys.includes('tk-') && tkKeys.includes('tk-a') && tkKeys.includes('a'),
+						`\\class{tk-}, \\class{tk-a}, and \\class{a} must remain distinct non-empty keys, got ${JSON.stringify(tkKeys)}`
+					);
+					const mtsOut = formulaPluginMod.transformFormulaSource(
+						'import { Formula } from "$lib/engine";\nexport const m = new Formula(String.raw`a^2 + b^2`);',
+						'/repo/src/routes/tinkertales/demo/helper.mts',
+						new Map(),
+						(_pos, msg) => {
+							throw new Error(msg);
+						}
+					);
+					assert.ok(mtsOut && mtsOut.includes('__tkFormula'), 'transformFormulaSource must transform .mts files');
+				}
+
+				// (e) 3-Tier RenderTier ('mobile' | 'desktop' | 'video') + per-motion creative overrides (`tiers` & `samplesByTier`)
+				{
+					const tierScene = new engine.Scene({ title: 'ThreeTierMorphs' });
+					const tSrc = new engine.Circle(1, { key: 'shape', fillOpacity: 0.5 });
+					const tDst = new engine.Rectangle(2, 1, { key: 'shape', fillOpacity: 0.5 });
+					const g1 = new engine.Group(tSrc);
+					const g2 = new engine.Group(tDst, { presence: 0 });
+					const customCurve = new engine.Circle(1);
+					tierScene.add(g1, g2, customCurve);
+					tierScene.beat('t1').play(
+						engine.transformMatching(g1, g2, { runTime: 1, rateFunc: engine.linear }),
+						engine.morph(customCurve, () => engine.rectanglePoints(2, 1), {
+							runTime: 1,
+							rateFunc: engine.linear,
+							samplesByTier: { mobile: 24, desktop: 64, video: 140 },
+							tiers: { desktop: 'crossfade', mobile: 'morph' }
+						})
+					);
+					tierScene.build();
+					tierScene.seek(460); // midpoint of [0, 0.92] morph window (frac = 0.5!)
+
+					// Default transformMatching: 'mobile' crossfades (opacity dips to ~0 at midpoint), 'desktop'/'video' morphs (opacity stays 1)
+					tierScene.setRenderTier('mobile');
+					assert.ok(
+						tSrc.effectiveOpacity < 0.05,
+						`transformMatching on 'mobile' tier must default to crossfade dip at midpoint (got ${tSrc.effectiveOpacity})`
+					);
+					assert.equal(
+						customCurve.visiblePieces()[0].length,
+						24,
+						`Author creative override tiers:{mobile:'morph'} + samplesByTier:{mobile:24} must render 24 vertices on mobile`
+					);
+
+					tierScene.setRenderTier('desktop');
+					assert.ok(
+						Math.abs(tSrc.effectiveOpacity - 1) < 1e-4,
+						`transformMatching on 'desktop' tier must contour-morph at full opacity (got ${tSrc.effectiveOpacity})`
+					);
+					tierScene.seek(500); // midpoint of standalone morph [0, 1.0] (frac = 0.5!)
+					assert.ok(
+						customCurve.effectiveOpacity < 1e-4,
+						`Author creative override tiers:{desktop:'crossfade'} must crossfade to 0 at midpoint on desktop (got ${customCurve.effectiveOpacity})`
+					);
+
+					tierScene.seek(460);
+					tierScene.setRenderTier('video');
+					assert.ok(Math.abs(tSrc.effectiveOpacity - 1) < 1e-4);
+					assert.equal(
+						customCurve.visiblePieces()[0].length,
+						140,
+						`samplesByTier:{video:140} must render 140 high-density vertices in video tier`
+					);
+				}
+
+				// (f) Validation, behavioral collectVisibleMathML cache, ±1ms beat-boundary sweep, invertWarp3D fallback & zero backdrop-filter
+				{
+					const dupActor = engine.Actor.fromSVG('DupActor', {
+						screen: { d: 'M -2 -2 L 2 -2 L 2 2 L -2 2 Z' }
+					});
+					assert.throws(
+						() => dupActor.joint('screen', [0, 0, 0], new engine.Point([0, 0, 0])),
+						/Duplicate part or joint name "screen"/i
+					);
+
+					assert.throws(() => {
+						const s = new engine.Scene({ title: 'EmptySelectOpts' });
+						const d = new engine.Point([0, 0, 0]);
+						const p = new engine.Param(0);
+						s.add(d).beat('b1').wait(0.2);
+						storyLib.defineStory({
+							title: 'EmptySelectStory',
+							scene: s,
+							beats: [{ id: 'b1', prose: 'P', tinker: [{ kind: 'select', param: p, target: d, options: [] }] }]
+						});
+					}, /at least one option/i);
+
+					assert.throws(() => {
+						const s = new engine.Scene({ title: 'OutOfRangeSelectDefault' });
+						const d = new engine.Point([0, 0, 0]);
+						const p = new engine.Param(99);
+						s.add(d).beat('b1').wait(0.2);
+						storyLib.defineStory({
+							title: 'BadSelectDefault',
+							scene: s,
+							beats: [
+								{
+									id: 'b1',
+									prose: 'P',
+									tinker: [
+										{
+											kind: 'select',
+											param: p,
+											target: d,
+											options: [
+												{ label: 'Zero', value: 0 },
+												{ label: 'One', value: 1 }
+											]
+										}
+									]
+								}
+							]
+						});
+					}, /outside its options/i);
+
+					assert.throws(() => {
+						const s = new engine.Scene({ title: 'DupParamInBeat' });
+						const d = new engine.Point([0, 0, 0]);
+						const p = new engine.Param(0.5);
+						s.add(d).beat('b1').wait(0.2);
+						storyLib.defineStory({
+							title: 'DupParamStory',
+							scene: s,
+							beats: [
+								{
+									id: 'b1',
+									prose: 'P',
+									tinker: [
+										{ kind: 'slider', param: p, target: d },
+										{ kind: 'toggle', param: p, target: d }
+									]
+								}
+							]
+						});
+					}, /Duplicate Param/i);
+
+					const firstBeatId = story3.beats[0].id;
+					assert.throws(
+						() => deckContextMod.resolveStoryUI(story3, { beats: { [firstBeatId]: { card: { stageDim: 1.5 } } } }),
+						/Invalid stageDim/i
+					);
+					assert.throws(
+						() => deckContextMod.resolveStoryUI(story3, { beats: { [firstBeatId]: { tinker: { maxControls: 0 } } } }),
+						/Invalid maxControls/i
+					);
+
+					// Behavioral collectVisibleMathML cache & live LiveNumber invalidation test
+					const liveP = new engine.Param(1.25);
+					const liveNum = new engine.LiveNumber(liveP, { decimals: 2 });
+					const hiddenFormula = new engine.Formula(compileLatexFormula(String.raw`x + 1`), { presence: 0 });
+					const mState1 = deckContextMod.collectVisibleMathML([hiddenFormula, liveNum]);
+					assert.equal(mState1.items.length, 1);
+					assert.ok(mState1.items[0].mml.includes('>1.25<'));
+					const mStateSame = deckContextMod.collectVisibleMathML([hiddenFormula, liveNum], mState1);
+					assert.equal(mStateSame, mState1, 'Unchanged MathML must reuse exact cached state reference');
+					liveP.tinker(3.75);
+					const mStateUpdated = deckContextMod.collectVisibleMathML([hiddenFormula, liveNum], mStateSame);
+					assert.notEqual(mStateUpdated, mState1, 'Changed LiveNumber value must invalidate MathML cache');
+					assert.ok(mStateUpdated.items[0].mml.includes('>3.75<'));
+					hiddenFormula.presence = 1;
+					const mStateBoth = deckContextMod.collectVisibleMathML([hiddenFormula, liveNum], mStateUpdated);
+					assert.equal(mStateBoth.items.length, 2);
+
+					// invertWarp3D non-convergence best-effort fallback: min of (x - 3)^2 + 1 is 1 at x = 3 (target x = 0 is unreachable; returning target unchanged would leave x = 0!)
+					const boundedInv = engine.invertWarp3D(([x, y, z]) => [(x - 3) ** 2 + 1, y, z], [0, 2, -1]);
+					assert.ok(
+						boundedInv.every(Number.isFinite) &&
+							Math.abs(boundedInv[0] - 3) < 0.25 &&
+							Math.abs(boundedInv[1] - 2) < 1e-4,
+						`invertWarp3D on unreachable target must converge near best-effort minimizer x=3 (not return target x=0 unchanged), got ${boundedInv}`
+					);
+
+					// ±1ms beat-boundary sweep across all 9 beats of /engine (forward === backward === direct)
+					const boundaryProbes = [];
+					for (const b of sc3.beats) {
+						for (const cand of [b.startMs - 1, b.startMs, b.startMs + 1, b.settledMs, b.endMs - 1, b.endMs]) {
+							const clamped = Math.max(0, Math.min(sc3.durationMs, cand));
+							if (!boundaryProbes.includes(clamped)) boundaryProbes.push(clamped);
+						}
+					}
+					boundaryProbes.sort((a, b) => a - b);
+					const sampleBoundary = (ms) => {
+						sc3.seek(ms);
+						return [
+							sc3.activeBeatIndex,
+							sc3.camera.x,
+							sc3.camera.y,
+							sc3.camera.zoom,
+							showcase3.primaryCurve.effectiveOpacity,
+							showcase3.mainSurface.effectiveOpacity,
+							showcase3.polySolid.effectiveOpacity
+						];
+					};
+					const bFwd = boundaryProbes.map(sampleBoundary);
+					const bBwd = [...boundaryProbes].reverse().map(sampleBoundary).reverse();
+					for (let i = 0; i < boundaryProbes.length; i++) {
+						sc3.seek(sc3.durationMs * 0.5);
+						const bDir = sampleBoundary(boundaryProbes[i]);
+						for (let c = 0; c < bDir.length; c++) {
+							assert.ok(
+								Math.abs(bFwd[i][c] - bBwd[i][c]) < 1e-6 && Math.abs(bFwd[i][c] - bDir[c]) < 1e-6,
+								`±1ms beat-boundary mismatch at t=${boundaryProbes[i]}ms col=${c}: fwd=${bFwd[i][c]}, bwd=${bBwd[i][c]}, dir=${bDir[c]}`
+							);
+						}
+					}
+
+					// Zero frosted-glass backdrop-filter anywhere in src/
+					for (const uiFile of collectFiles(path.join(root, 'src'), ['.svelte', '.css'])) {
+						const txt = stripComments(fs.readFileSync(uiFile, 'utf8'));
+						assert.equal(
+							/backdrop-filter\s*:/.test(txt),
+							false,
+							`Unexpected frosted-glass backdrop-filter in ${path.relative(root, uiFile)}`
+						);
+					}
+				}
+
+				// (g) Morph + scale invariance, moveAlong+morph+wait & glide[0.97] seek invariance, write() fill continuity,
+				//     growFrom pre-shift origin, zero-span congruence & Surface samplesByTier, replace holdDst, & Formula \{...\}
+				{
+					// Scaled Curve Beat 0 center stays invariant when Beat 1 morphs and Beat 2 replaces
+					const pivScene = new engine.Scene({ title: 'PivotFreezeOnFirstMorph' });
+					const pCurve = new engine.Line([-2, 0, 0], [0, 0, 0]); // form[0] center [-1, 0, 0]
+					pCurve.scale = 2;
+					const pDst = new engine.Circle(1).moveTo([4, 2, 0]);
+					pDst.presence = 0;
+					pivScene.add(pCurve, pDst);
+					const expectedBeat0Center = [...pCurve.center()];
+					pivScene.beat('b0');
+					pivScene.wait(0.2);
+					pivScene.beat('b1');
+					pivScene.play(engine.morph(pCurve, () => engine.linePoints([2, 0, 0], [6, 0, 0])), { runTime: 0.6 });
+					pivScene.beat('b2');
+					pivScene.play(engine.replace(pCurve, pDst), { runTime: 0.6 });
+					pivScene.seek(100);
+					assert.ok(
+						Math.hypot(
+							pCurve.center()[0] - expectedBeat0Center[0],
+							pCurve.center()[1] - expectedBeat0Center[1]
+						) < 1e-5,
+						`Beat 0 scaled Curve center drifted after later morph+replace: got ${pCurve.center()}, expected ${expectedBeat0Center}`
+					);
+
+					// moveAlong + morph + wait seek invariance & screenFacing Group(Formula, LiveNumber) glide anchor
+					const maScene = new engine.Scene({ title: 'MoveAlongMorphWaitInvariance' });
+					const maPath = new engine.Line([0, 0, 0], [2, 0, 0]);
+					const maDot = new engine.Point([0, 0, 0]);
+					maScene.add(maPath, maDot);
+					maScene.beat('m1');
+					maScene.play(
+						engine.moveAlong(maDot, maPath),
+						engine.morph(maPath, () => engine.linePoints([0, 0, 0], [5, 3, 0])),
+						{ runTime: 1 }
+					);
+					maScene.wait(0.5);
+					maScene.seek(500);
+					maScene.seek(1000);
+					maScene.seek(1400);
+					const fwdMa = [...maDot.center()];
+					const maSceneDirect = new engine.Scene({ title: 'MoveAlongMorphWaitDirect' });
+					const maPath2 = new engine.Line([0, 0, 0], [2, 0, 0]);
+					const maDot2 = new engine.Point([0, 0, 0]);
+					maSceneDirect.add(maPath2, maDot2);
+					maSceneDirect.beat('m1');
+					maSceneDirect.play(
+						engine.moveAlong(maDot2, maPath2),
+						engine.morph(maPath2, () => engine.linePoints([0, 0, 0], [5, 3, 0])),
+						{ runTime: 1 }
+					);
+					maSceneDirect.wait(0.5);
+					maSceneDirect.seek(1400);
+					const dirMa = [...maDot2.center()];
+					assert.ok(
+						Math.hypot(fwdMa[0] - 5, fwdMa[1] - 3) < 1e-4 &&
+							Math.hypot(fwdMa[0] - dirMa[0], fwdMa[1] - dirMa[1]) < 1e-6,
+						`moveAlong+morph+wait forward vs direct mismatch: fwd=${fwdMa}, dir=${dirMa}`
+					);
+
+					const sfGlideScene = new engine.Scene({ title: 'ScreenFacingGlideAnchor' });
+					const sfP = new engine.Param(2.5);
+					const sfLblA = new engine.Formula(compileLatexFormula(String.raw`x =`), { screenFacing: false });
+					const sfNumA = new engine.LiveNumber(sfP, { key: 'num', decimals: 1, screenFacing: false });
+					const sfHudA = new engine.Group(sfLblA, sfNumA, { screenFacing: true }).arrange(engine.RIGHT).moveTo([-3, 0, 0]);
+					const sfLblB = new engine.Formula(compileLatexFormula(String.raw`x =`), { screenFacing: false });
+					const sfNumB = new engine.LiveNumber(sfP, { key: 'num', decimals: 1, screenFacing: false });
+					const sfHudB = new engine.Group(sfLblB, sfNumB, { screenFacing: true, presence: 0 }).arrange(engine.RIGHT).moveTo([3, 0, 0]);
+					sfGlideScene.add(sfHudA, sfHudB);
+					sfGlideScene.beat('g1');
+					sfGlideScene.play(engine.transformMatching(sfHudA, sfHudB), { runTime: 1, rateFunc: engine.linear });
+					sfGlideScene.seek(460); // midpoint of [0, 0.92]
+					const glyphAnchor = sfLblA.part('x#1').activeScreenAnchor();
+					const numAnchor = sfNumA.activeScreenAnchor();
+					assert.ok(
+						glyphAnchor &&
+							numAnchor &&
+							Math.hypot(glyphAnchor[0] - numAnchor[0], glyphAnchor[1] - numAnchor[1]) < 1e-5 &&
+							Math.abs(numAnchor[0]) < 1e-4,
+						`screenFacing Group(Formula, LiveNumber) must share interpolated billboard anchor mid-morph: glyph=${glyphAnchor}, num=${numAnchor}`
+					);
+					sfGlideScene.seek(910);
+					sfGlideScene.seek(970); // inside [0.96, 0.98) pre-restore handoff window
+					const fwdGlide970 = [...sfNumA.center()];
+					sfGlideScene.seek(0);
+					sfGlideScene.seek(970);
+					const dirGlide970 = [...sfNumA.center()];
+					assert.ok(
+						Math.hypot(fwdGlide970[0] - dirGlide970[0], fwdGlide970[1] - dirGlide970[1]) < 1e-6,
+						`transformMatching glide at t=0.97 forward vs direct mismatch: fwd=${fwdGlide970}, dir=${dirGlide970}`
+					);
+
+					// write() fill never pops mid-trace (fillOpacity === 0 while drawEnd < 1, then fades smoothly)
+					const wPopScene = new engine.Scene({ title: 'WriteNoFillPop' });
+					const wGlyph = new engine.Formula(compileLatexFormula(String.raw`A`), { presence: 0 });
+					wPopScene.add(wGlyph);
+					wPopScene.beat('w');
+					wPopScene.play(engine.write(wGlyph, { runTime: 1, rateFunc: engine.linear }));
+					wPopScene.seek(540);
+					assert.ok(
+						wGlyph.part('A#1').drawEnd < 1 && wGlyph.part('A#1').fillOpacity === 0,
+						`write() fillOpacity must stay 0 while outline is still tracing (got drawEnd=${wGlyph.part('A#1').drawEnd}, fill=${wGlyph.part('A#1').fillOpacity})`
+					);
+					wPopScene.seek(560);
+					assert.ok(
+						wGlyph.part('A#1').drawEnd >= 0.9999 &&
+							wGlyph.part('A#1').fillOpacity > 0 &&
+							wGlyph.part('A#1').fillOpacity < 0.1,
+						`write() fillOpacity must start smoothly near 0 once outline closes (got ${wGlyph.part('A#1').fillOpacity})`
+					);
+
+					// growFrom on pre-shifted shape starts at exact origin; replace holds earlier-beat visible toShape hidden
+					const gfScene = new engine.Scene({ title: 'GrowFromPreShiftedAndReplaceHold' });
+					const preShifted = new engine.Circle(1, { presence: 0 }).moveTo([3, 1, 0]);
+					preShifted.shiftX = 2.5;
+					const repSrc = new engine.Circle(1).moveTo([-2, 0, 0]);
+					const repVisibleDst = new engine.Rectangle(2, 2, { presence: 0 }).moveTo([2, 0, 0]);
+					gfScene.add(preShifted, repSrc, repVisibleDst);
+					gfScene.beat('preShow').play(engine.fadeIn(repVisibleDst, { runTime: 0.4, rateFunc: engine.linear }));
+					gfScene.beat('gf').play(
+						engine.growFrom(preShifted, [-1, -2, 0]),
+						engine.replace(repSrc, repVisibleDst),
+						{ runTime: 1, rateFunc: engine.linear }
+					);
+					gfScene.seek(400);
+					assert.ok(
+						Math.hypot(preShifted.center()[0] - -1, preShifted.center()[1] - -2) < 1e-4,
+						`growFrom on pre-shifted shape must start at exact origin [-1, -2, 0], got ${preShifted.center()}`
+					);
+					gfScene.seek(900); // midpoint of Beat 2 replace [400..1400] after Beat 1 fadeIn left repVisibleDst at presence=1!
+					assert.equal(
+						repVisibleDst.presence,
+						0,
+						'replace() must hold previously-faded-in toShape hidden during [0, 0.92]'
+					);
+					gfScene.seek(1400);
+					assert.ok(
+						Math.hypot(preShifted.center()[0] - 3, preShifted.center()[1] - 1) < 1e-4 &&
+							Math.abs(preShifted.shiftX) < 1e-6 &&
+							repVisibleDst.presence === 1,
+						`growFrom/replace end state mismatch: center=${preShifted.center()}, shiftX=${preShifted.shiftX}, dstPresence=${repVisibleDst.presence}`
+					);
+
+					// Zero-span curve morphing to non-zero circle crossfades on mobile; Surface congruence & samplesByTier
+					const degScene = new engine.Scene({ title: 'ZeroSpanAndSurfaceTiers', renderTier: 'mobile' });
+					const degSrc = new engine.Curve(() => [
+						[0, 0, 0],
+						[0, 0, 0],
+						[0, 0, 0]
+					], { key: 'k' });
+					const degDst = new engine.Circle(2, { key: 'k' });
+					const srfShiftA = new engine.Surface(() => engine.planeGrid(2, 2, 10, 10), { key: 's' });
+					const srfShiftB = new engine.Surface(() => engine.planeGrid(2, 2, 10, 10).map((row) => row.map(([x, y, z]) => [x + 3, y, z])), { key: 's' });
+					const gDegA = new engine.Group(degSrc, srfShiftA);
+					const gDegB = new engine.Group(degDst, srfShiftB, { presence: 0 });
+					const srfTiered = new engine.Surface(() => engine.planeGrid(2, 2, 12, 12));
+					degScene.add(gDegA, gDegB, srfTiered);
+					degScene.beat('d');
+					degScene.play(
+						engine.transformMatching(gDegA, gDegB, { rateFunc: engine.linear }),
+						engine.morph(srfTiered, () => engine.saddleGrid(2, 0.5, 12, 12), {
+							rateFunc: engine.linear,
+							samplesByTier: { mobile: 6, video: 20 }
+						}),
+						{ runTime: 1 }
+					);
+					degScene.seek(460);
+					assert.ok(
+						degSrc.effectiveOpacity < 1e-4,
+						`Degenerate zero-span -> Circle must NOT be treated as congruent on mobile (got opacity=${degSrc.effectiveOpacity})`
+					);
+					assert.ok(
+						Math.abs(srfShiftA.effectiveOpacity - 1) < 1e-4,
+						`Translated congruent Surface in mobile transformMatching must glide at opacity=1 (got ${srfShiftA.effectiveOpacity})`
+					);
+					degScene.seek(500);
+					assert.equal(srfTiered.currentGrid().length, 6, 'Surface samplesByTier.mobile must resample to 6x6');
+					degScene.setRenderTier('video');
+					assert.equal(srfTiered.currentGrid().length, 20, 'Surface samplesByTier.video must resample to 20x20');
+
+					// Order-independent unmarked symbol#autoIndex reservation, \0virtual skip, & escaped \{...\} in stripClassMacros
+					const ordA = compileLatexFormula(String.raw`\class{x}{a} + \class{x}{b} + x + x`);
+					const ordB = compileLatexFormula(String.raw`x + x + \class{x}{a} + \class{x}{b}`);
+					assert.deepEqual(
+						ordA.parts.map((p) => p.key),
+						['x', '+#1', 'x#3', '+#2', 'x#1', '+#3', 'x#2'],
+						`Explicit \\class{x} must never steal pre-reserved unmarked x#1/x#2 keys (got ${ordA.parts.map((p) => p.key)})`
+					);
+					assert.deepEqual(
+						ordB.parts.map((p) => p.key),
+						['x#1', '+#1', 'x#2', '+#2', 'x', '+#3', 'x#3'],
+						`Reversed order must preserve unmarked x#1/x#2 keys identically (got ${ordB.parts.map((p) => p.key)})`
+					);
+					assert.equal(
+						formulaPluginMod.transformFormulaSource('const f = new Formula("x");', '\0virtual:mod.ts', new Map(), () => {
+							throw new Error('should skip');
+						}),
+						null,
+						'transformFormulaSource must skip Rollup/Vite \\0 virtual module IDs'
+					);
+					const braceFormula = new engine.Formula(compileLatexFormula(String.raw`\class{set}{\{1, 2\}}`));
+					assert.equal(
+						braceFormula.accessibleLabel(),
+						String.raw`Formula: \{1, 2\}`,
+						`stripClassMacros must preserve escaped \\{ and \\} inside \\class body (got ${braceFormula.accessibleLabel()})`
+					);
+
+					// Non-morphable scaled Point -> Point transformMatching glide (multiple consecutive forward steps inside [1000, 1920])
+					const buildPtGlideScene = () => {
+						const ptA = new engine.Point([-2, 0, 0], { key: 'glidePt' });
+						const ptB = new engine.Point([2, 0, 0], { key: 'glidePt' });
+						const ptGrpA = new engine.Group(ptA);
+						const ptGrpB = new engine.Group(ptB, { presence: 0 });
+						const s = makeQuickScene('ScaledPointGlide', ptGrpA, ptGrpB);
+						s.beat('s').play(ptA.animate.scaleTo(3, { runTime: 1, rateFunc: engine.linear }));
+						s.beat('g').play(engine.transformMatching(ptGrpA, ptGrpB, { runTime: 1, rateFunc: engine.linear }));
+						s.build();
+						return { s, ptA, ptB };
+					};
+					const ptGlideTimes = [0, 500, 1000, 1230, 1460, 1690, 1950, 2000];
+					const pgFwd = buildPtGlideScene();
+					const pgBwd = buildPtGlideScene();
+					const samplePg = (inst, ms) => {
+						inst.s.seek(ms);
+						return [inst.ptA.scale, inst.ptA.worldPoint[0], inst.ptA.effectiveOpacity, inst.ptB.effectiveOpacity];
+					};
+					const ptFwd = ptGlideTimes.map((ms) => samplePg(pgFwd, ms));
+					const ptBwd = [...ptGlideTimes].reverse().map((ms) => samplePg(pgBwd, ms)).reverse();
+					assert.ok(
+						Math.abs(ptFwd[2][0] - 3.0) < 1e-5 &&
+							Math.abs(ptFwd[3][0] - 2.5) < 1e-4 &&
+							Math.abs(ptFwd[4][0] - 2.0) < 1e-4 &&
+							Math.abs(ptFwd[5][0] - 1.5) < 1e-4 &&
+							Math.abs(ptFwd[4][1] - 0) < 1e-4 &&
+							Math.abs(ptFwd[7][0] - 3.0) < 1e-5 &&
+							ptFwd[7][2] < 1e-4 &&
+							Math.abs(ptFwd[7][3] - 1) < 1e-4,
+						`Scaled Point -> Point transformMatching.glide must step 3.0->2.5->2.0->1.5 without compounding: ${JSON.stringify(ptFwd)}`
+					);
+					for (let i = 0; i < ptGlideTimes.length; i++) {
+						const pgDir = buildPtGlideScene();
+						const ptDir = samplePg(pgDir, ptGlideTimes[i]);
+						for (let c = 0; c < 4; c++) {
+							assert.ok(
+								Math.abs(ptFwd[i][c] - ptBwd[i][c]) < 1e-6 && Math.abs(ptFwd[i][c] - ptDir[c]) < 1e-6,
+								`Scaled Point glide mismatch at t=${ptGlideTimes[i]}ms col=${c}: fwd=${ptFwd[i][c]}, bwd=${ptBwd[i][c]}, dir=${ptDir[c]}`
+							);
+						}
+					}
+
+					// All orderings of morph + scaleTo/rotate/pulse/wiggle on Curve and Surface:
+					//  1. morph -> scaleTo / rotate / pulse / wiggle
+					//  2. scaleTo(2) -> morph to (4, 1)
+					//  3. play(morph to (4, 1), scaleTo(2)) simultaneously
+					//  4. Surface: scaleTo(2) -> morph +5 X sideways
+					//  5. morph to (4, 1) -> scaleTo(2) -> morph to (-2, 5) -> scaleTo(1)
+					//  6. saveState() -> scaleTo(2) + morph -> restore() -> bridge morph
+					const pmCurve = new engine.Circle(1);
+					const pmSurf = new engine.Surface(() => engine.planeGrid(1, 1, 6, 6));
+					const pmScene = makeQuickScene('PostMorphLiveStepPivot', pmCurve, pmSurf);
+					pmScene.beat('morphTo4_1').play(
+						engine.morph(pmCurve, () => engine.regularPolygonPoints(3, 1, [4, 1, 0]), { runTime: 1, rateFunc: engine.linear }),
+						engine.morph(
+							pmSurf,
+							() => engine.planeGrid(1, 1, 6, 6).map((row) => row.map(([x, y, z]) => [x + 4, y + 1, z])),
+							{ runTime: 1, rateFunc: engine.linear }
+						)
+					);
+					pmScene.beat('scaleInPlace').play(
+						pmCurve.animate.scaleTo(2, { runTime: 1, rateFunc: engine.linear }),
+						pmSurf.animate.scaleTo(2, { runTime: 1, rateFunc: engine.linear })
+					);
+					pmScene.beat('rotateInPlace').play(
+						engine.rotate(pmCurve, Math.PI, { runTime: 1, rateFunc: engine.linear }),
+						engine.rotate(pmSurf, Math.PI, { runTime: 1, rateFunc: engine.linear })
+					);
+					pmScene.beat('pulseInPlace').play(engine.pulse(pmCurve, 1.5, { runTime: 1, rateFunc: engine.linear }));
+					pmScene.beat('wiggleInPlace').play(engine.wiggle(pmCurve, { angleRad: 0.35, runTime: 1 }));
+					pmScene.build();
+
+					pmScene.seek(1000);
+					const triBaseCenter = [...pmCurve.center()];
+					const triBaseWidth = pmCurve.bounds().width;
+					for (const probeMs of [1500, 2000, 2500, 3000, 3500, 4000, 4250, 5000]) {
+						pmScene.seek(probeMs);
+						assert.ok(
+							Math.hypot(pmCurve.center()[0] - triBaseCenter[0], pmCurve.center()[1] - triBaseCenter[1]) < 1e-4,
+							`Post-morph Curve center must stay pinned at ${triBaseCenter} across scaleTo/rotate/pulse/wiggle (t=${probeMs}ms got ${pmCurve.center()})`
+						);
+						if (probeMs <= 3000) {
+							assert.ok(
+								Math.hypot(pmSurf.center()[0] - 4, pmSurf.center()[1] - 1) < 1e-4,
+								`Post-morph Surface center must stay pinned at [4, 1] across scaleTo/rotate (t=${probeMs}ms got ${pmSurf.center()})`
+							);
+						}
+					}
+					pmScene.seek(2000);
+					assert.ok(
+						Math.abs(pmCurve.bounds().width - triBaseWidth * 2) < 1e-4,
+						`Post-morph scaleTo(2) must double width around [4, 1] (${triBaseWidth} -> ${pmCurve.bounds().width})`
+					);
+
+					// Shared morph target builders & forward === backward === direct sweep helper across all scale/rotate/Group-scale + morph orderings
+					const triPointsAt = (cx, cy) => () => engine.regularPolygonPoints(3, 1, [cx, cy, 0]);
+					const planeGridAt = (w, h, cx, cy) => () =>
+						engine.planeGrid(w, h, 6, 6).map((row) => row.map(([x, y, z]) => [x + cx, y + cy, z]));
+					const assertSeekOrderInvariant = (buildFn, checkpoints, label) => {
+						const fwdInst = buildFn();
+						const bwdInst = buildFn();
+						const fwdSnaps = checkpoints.map((ms) => fwdInst.sample(ms));
+						const bwdSnaps = [...checkpoints].reverse().map((ms) => bwdInst.sample(ms)).reverse();
+						for (let i = 0; i < checkpoints.length; i++) {
+							const dirSnaps = buildFn().sample(checkpoints[i]);
+							for (let k = 0; k < fwdSnaps[i].length; k++) {
+								assert.ok(
+									Math.abs(fwdSnaps[i][k] - bwdSnaps[i][k]) < 1e-5 &&
+										Math.abs(fwdSnaps[i][k] - dirSnaps[k]) < 1e-5,
+									`${label} seek-order mismatch at t=${checkpoints[i]}ms col=${k}: fwd=${fwdSnaps[i][k]}, bwd=${bwdSnaps[i][k]}, dir=${dirSnaps[k]}`
+								);
+							}
+						}
+						return fwdSnaps;
+					};
+
+					// Sequence A: scaleTo(2) BEFORE morphing Circle(0,0) -> Triangle(4,1) AND Surface([0..1, 0..1]) -> +5 X (mid-morph + end + fwd===bwd===dir)
+					const sbSnaps = assertSeekOrderInvariant(
+						() => {
+							const c = new engine.Circle(1);
+							const s = new engine.Surface(planeGridAt(1, 1, 0.5, 0.5));
+							const sc = makeQuickScene('ScaleBeforeMorph', c, s);
+							sc.beat('scaleFirst').play(
+								c.animate.scaleTo(2, { runTime: 1, rateFunc: engine.linear }),
+								s.animate.scaleTo(2, { runTime: 1, rateFunc: engine.linear })
+							);
+							sc.beat('morphWhileScaled').play(
+								engine.morph(c, triPointsAt(4, 1), { runTime: 1, rateFunc: engine.linear }),
+								engine.morph(s, planeGridAt(1, 1, 5.5, 0.5), { runTime: 1, rateFunc: engine.linear })
+							);
+							sc.build();
+							return {
+								sample: (ms) => {
+									sc.seek(ms);
+									return [...c.center(), c.bounds().width, ...s.center(), s.bounds().width];
+								}
+							};
+						},
+						[0, 500, 1000, 1250, 1500, 1750, 2000],
+						'ScaleBeforeMorph'
+					);
+					assert.ok(
+						Math.abs(sbSnaps[4][4] - 3.0) < 1e-3 &&
+							Math.hypot(sbSnaps[6][0] - triBaseCenter[0], sbSnaps[6][1] - triBaseCenter[1]) < 1e-4 &&
+							Math.abs(sbSnaps[6][3] - triBaseWidth * 2) < 1e-4 &&
+							Math.hypot(sbSnaps[6][4] - 5.5, sbSnaps[6][5] - 0.5) < 1e-4 &&
+							Math.abs(sbSnaps[6][7] - 2) < 1e-4,
+						`scaleTo(2) then morph must interpolate mid-morph & land at target with 2x width: ${JSON.stringify(sbSnaps[6])}`
+					);
+
+					// Sequence B: Simultaneous morph + scaleTo(2) in the same play() (mid-morph + end + fwd===bwd===dir)
+					const simSnaps = assertSeekOrderInvariant(
+						() => {
+							const c = new engine.Circle(1);
+							const s = new engine.Surface(planeGridAt(1, 1, 0, 0));
+							const sc = makeQuickScene('SimultaneousMorphAndScale', c, s);
+							sc.beat('both').play(
+								engine.morph(c, triPointsAt(4, 1), { runTime: 1, rateFunc: engine.linear }),
+								c.animate.scaleTo(2, { runTime: 1, rateFunc: engine.linear }),
+								engine.morph(s, planeGridAt(1, 1, 4, 1), { runTime: 1, rateFunc: engine.linear }),
+								s.animate.scaleTo(2, { runTime: 1, rateFunc: engine.linear })
+							);
+							sc.build();
+							return {
+								sample: (ms) => {
+									sc.seek(ms);
+									return [...c.center(), c.bounds().width, ...s.center(), s.bounds().width];
+								}
+							};
+						},
+						[0, 250, 500, 750, 1000],
+						'SimultaneousMorphAndScale'
+					);
+					assert.ok(
+						Math.hypot(simSnaps[2][4] - 2, simSnaps[2][5] - 0.5) < 1e-3 &&
+							Math.hypot(simSnaps[4][0] - triBaseCenter[0], simSnaps[4][1] - triBaseCenter[1]) < 1e-4 &&
+							Math.abs(simSnaps[4][3] - triBaseWidth * 2) < 1e-4 &&
+							Math.hypot(simSnaps[4][4] - 4, simSnaps[4][5] - 1) < 1e-4 &&
+							Math.abs(simSnaps[4][7] - 2) < 1e-4,
+						`Simultaneous morph + scaleTo(2) mid & end mismatch: mid=${JSON.stringify(simSnaps[2])}, end=${JSON.stringify(simSnaps[4])}`
+					);
+
+					// Sequence C: Alternating morph -> scaleTo(2) -> morph to (-2, 5) -> scaleTo(1) + saveState/restore/bridge
+					const triAtNeg2_5 = new engine.Curve(triPointsAt(-2, 5), { closed: true });
+					const expectedNeg2_5Center = [...triAtNeg2_5.center()];
+					const expectedNeg2_5Width = triAtNeg2_5.bounds().width;
+					const altSnaps = assertSeekOrderInvariant(
+						() => {
+							const c = new engine.Circle(1);
+							const s = new engine.Surface(planeGridAt(1, 1, 0, 0));
+							const sc = makeQuickScene('AlternatingMorphScaleChain', c, s);
+							sc.beat('m1').play(
+								engine.morph(c, triPointsAt(4, 1), { runTime: 0.5, rateFunc: engine.linear }),
+								engine.morph(s, planeGridAt(1, 1, 4, 1), { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.beat('s2').play(
+								c.animate.scaleTo(2, { runTime: 0.5, rateFunc: engine.linear }),
+								s.animate.scaleTo(2, { runTime: 0.5, rateFunc: engine.linear })
+							);
+							c.saveState();
+							s.saveState();
+							sc.beat('m2').play(
+								engine.morph(c, triPointsAt(-2, 5), { runTime: 0.5, rateFunc: engine.linear }),
+								engine.morph(s, planeGridAt(1, 1, -2, 5), { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.beat('s1').play(
+								c.animate.scaleTo(1, { runTime: 0.5, rateFunc: engine.linear }),
+								s.animate.scaleTo(1, { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.beat('rest').play(
+								engine.restore(c, { runTime: 0.5, rateFunc: engine.linear }),
+								engine.restore(s, { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.beat('bridgeMorph').play(
+								engine.morph(c, () => engine.rectanglePoints(2, 2, [1, -3, 0]), { runTime: 0.5, rateFunc: engine.linear }),
+								engine.morph(s, planeGridAt(2, 2, 1, -3), { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.build();
+							return {
+								sample: (ms) => {
+									sc.seek(ms);
+									return [...c.center(), c.bounds().width, c.scale, ...s.center(), s.bounds().width, s.scale];
+								}
+							};
+						},
+						[0, 250, 500, 750, 1000, 1250, 1500, 1750, 2000, 2250, 2500, 2750, 3000],
+						'AlternatingMorphScaleChain'
+					);
+					assert.ok(
+						Math.hypot(altSnaps[8][0] - expectedNeg2_5Center[0], altSnaps[8][1] - expectedNeg2_5Center[1]) < 1e-4 &&
+							Math.abs(altSnaps[8][3] - expectedNeg2_5Width) < 1e-4 &&
+							Math.hypot(altSnaps[8][5] - -2, altSnaps[8][6] - 5) < 1e-4 &&
+							Math.abs(altSnaps[8][8] - 1) < 1e-4 &&
+							Math.hypot(altSnaps[10][0] - triBaseCenter[0], altSnaps[10][1] - triBaseCenter[1]) < 1e-4 &&
+							Math.abs(altSnaps[10][4] - 2) < 1e-5 &&
+							Math.hypot(altSnaps[12][0] - 1, altSnaps[12][1] - -3) < 1e-4 &&
+							Math.abs(altSnaps[12][3] - 4) < 1e-4 &&
+							Math.hypot(altSnaps[12][5] - 1, altSnaps[12][6] - -3) < 1e-4 &&
+							Math.abs(altSnaps[12][8] - 4) < 1e-4,
+						`Alternating morph/scale/restore/bridge chain mismatch: ${JSON.stringify([altSnaps[8], altSnaps[10], altSnaps[12]])}`
+					);
+
+					// Sequence D (Review 8 §2 all 4 rows):
+					//  1. rotate(π/2) -> morph to (4, 1) lands at (4, 1)
+					//  2. morph to (4, 1) + rotate(π) in same play() lands at (4, 1)
+					//  3. morph(4,1) -> rotate(π/2) -> morph(-2,5) -> rotate(-π/2) lands at (-2, 5) with 0 net rotation drift
+					//  4. child morph(4,1) -> Group scaleTo(2) -> child morph(-2,5) -> Group scaleTo(1) (+ restore) lands at (-2, 5)
+					const rotBeforeSnaps = assertSeekOrderInvariant(
+						() => {
+							const c = new engine.Circle(1);
+							const s = new engine.Surface(planeGridAt(1, 1, 0, 0));
+							const sc = makeQuickScene('RotateBeforeMorph', c, s);
+							sc.beat('r').play(
+								engine.rotate(c, Math.PI / 2, { runTime: 0.5, rateFunc: engine.linear }),
+								engine.rotate(s, Math.PI / 2, { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.beat('m').play(
+								engine.morph(c, () => engine.rectanglePoints(2, 1, [4, 1, 0]), { runTime: 0.5, rateFunc: engine.linear }),
+								engine.morph(s, planeGridAt(2, 1, 4, 1), { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.build();
+							return {
+								sample: (ms) => {
+									sc.seek(ms);
+									return [...c.center(), c.bounds().width, c.bounds().height, ...s.center()];
+								}
+							};
+						},
+						[0, 250, 500, 750, 1000],
+						'RotateBeforeMorph'
+					);
+					assert.ok(
+						Math.hypot(rotBeforeSnaps[4][0] - 4, rotBeforeSnaps[4][1] - 1) < 1e-4 &&
+							Math.abs(rotBeforeSnaps[4][3] - 1) < 1e-3 &&
+							Math.abs(rotBeforeSnaps[4][4] - 2) < 1e-3 &&
+							Math.hypot(rotBeforeSnaps[4][5] - 4, rotBeforeSnaps[4][6] - 1) < 1e-4,
+						`rotate(π/2) then morph to 2x1 box at (4,1) must land at (4,1) rotated 90° (w=1, h=2): got ${JSON.stringify(rotBeforeSnaps[4])}`
+					);
+
+					const rotSimSnaps = assertSeekOrderInvariant(
+						() => {
+							const c = new engine.Circle(1);
+							const s = new engine.Surface(planeGridAt(1, 1, 0, 0));
+							const sc = makeQuickScene('SimultaneousMorphAndRotate', c, s);
+							sc.beat('mr').play(
+								engine.morph(c, () => engine.rectanglePoints(2, 1, [4, 1, 0]), { runTime: 1, rateFunc: engine.linear }),
+								engine.rotate(c, Math.PI, { runTime: 1, rateFunc: engine.linear }),
+								engine.morph(s, planeGridAt(2, 1, 4, 1), { runTime: 1, rateFunc: engine.linear }),
+								engine.rotate(s, Math.PI, { runTime: 1, rateFunc: engine.linear })
+							);
+							sc.build();
+							return {
+								sample: (ms) => {
+									sc.seek(ms);
+									return [...c.center(), ...s.center()];
+								}
+							};
+						},
+						[0, 250, 500, 750, 1000],
+						'SimultaneousMorphAndRotate'
+					);
+					assert.ok(
+						Math.hypot(rotSimSnaps[2][0] - 2, rotSimSnaps[2][1] - 0.5) < 1e-3 &&
+							Math.hypot(rotSimSnaps[4][0] - 4, rotSimSnaps[4][1] - 1) < 1e-4 &&
+							Math.hypot(rotSimSnaps[4][3] - 4, rotSimSnaps[4][4] - 1) < 1e-4,
+						`Simultaneous morph + rotate(π) must track live center (2,0.5) -> (4,1), never (-4,-1): got ${JSON.stringify(rotSimSnaps)}`
+					);
+
+					const rotAltSnaps = assertSeekOrderInvariant(
+						() => {
+							const c = new engine.Circle(1);
+							const s = new engine.Surface(planeGridAt(1, 1, 0, 0));
+							const sc = makeQuickScene('AlternatingMorphRotateChain', c, s);
+							sc.beat('m1').play(
+								engine.morph(c, () => engine.rectanglePoints(2, 1, [4, 1, 0]), { runTime: 0.5, rateFunc: engine.linear }),
+								engine.morph(s, planeGridAt(2, 1, 4, 1), { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.beat('r1').play(
+								engine.rotate(c, Math.PI / 2, { runTime: 0.5, rateFunc: engine.linear }),
+								engine.rotate(s, Math.PI / 2, { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.beat('m2').play(
+								engine.morph(c, () => engine.rectanglePoints(2, 1, [-2, 5, 0]), { runTime: 0.5, rateFunc: engine.linear }),
+								engine.morph(s, planeGridAt(2, 1, -2, 5), { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.beat('r2').play(
+								engine.rotate(c, -Math.PI / 2, { runTime: 0.5, rateFunc: engine.linear }),
+								engine.rotate(s, -Math.PI / 2, { runTime: 0.5, rateFunc: engine.linear })
+							);
+							sc.build();
+							return {
+								sample: (ms) => {
+									sc.seek(ms);
+									return [...c.center(), c.bounds().width, c.bounds().height, ...s.center()];
+								}
+							};
+						},
+						[0, 250, 500, 750, 1000, 1250, 1500, 1750, 2000],
+						'AlternatingMorphRotateChain'
+					);
+					assert.ok(
+						Math.hypot(rotAltSnaps[8][0] - -2, rotAltSnaps[8][1] - 5) < 1e-4 &&
+							Math.abs(rotAltSnaps[8][3] - 2) < 1e-3 &&
+							Math.abs(rotAltSnaps[8][4] - 1) < 1e-3 &&
+							Math.hypot(rotAltSnaps[8][5] - -2, rotAltSnaps[8][6] - 5) < 1e-4,
+						`morph(4,1) -> rotate(π/2) -> morph(-2,5) -> rotate(-π/2) must land at (-2, 5) with 0 net rotation: got ${JSON.stringify(rotAltSnaps[8])}`
+					);
+
+					const grpChildMorphSnaps = assertSeekOrderInvariant(
+						() => {
+							const child = new engine.Circle(1);
+							const grp = new engine.Group(child);
+							const sc = makeQuickScene('GroupScaleAcrossChildMorph', grp);
+							sc.beat('cm1').play(engine.morph(child, () => engine.rectanglePoints(2, 1, [4, 1, 0]), { runTime: 0.5, rateFunc: engine.linear }));
+							sc.beat('gs2').play(grp.animate.scaleTo(2, { runTime: 0.5, rateFunc: engine.linear }));
+							grp.saveState();
+							sc.beat('cm2').play(engine.morph(child, () => engine.rectanglePoints(2, 1, [-2, 5, 0]), { runTime: 0.5, rateFunc: engine.linear }));
+							sc.beat('gs1').play(grp.animate.scaleTo(1, { runTime: 0.5, rateFunc: engine.linear }));
+							sc.beat('grest').play(engine.restore(grp, { runTime: 0.5, rateFunc: engine.linear }));
+							sc.build();
+							return {
+								sample: (ms) => {
+									sc.seek(ms);
+									return [...grp.center(), grp.bounds().width, grp.scale];
+								}
+							};
+						},
+						[0, 500, 750, 1000, 1250, 1500, 1750, 2000, 2250, 2500],
+						'GroupScaleAcrossChildMorph'
+					);
+					assert.ok(
+						Math.hypot(grpChildMorphSnaps[3][0] - 4, grpChildMorphSnaps[3][1] - 1) < 1e-4 &&
+							Math.abs(grpChildMorphSnaps[3][3] - 4) < 1e-4 &&
+							Math.hypot(grpChildMorphSnaps[7][0] - -2, grpChildMorphSnaps[7][1] - 5) < 1e-4 &&
+							Math.abs(grpChildMorphSnaps[7][3] - 2) < 1e-4 &&
+							Math.hypot(grpChildMorphSnaps[9][0] - 4, grpChildMorphSnaps[9][1] - 1) < 1e-4 &&
+							Math.abs(grpChildMorphSnaps[9][3] - 4) < 1e-4,
+						`Child morph -> Group scaleTo(2) -> child morph(-2,5) -> Group scaleTo(1) -> restore must stay exact: ${JSON.stringify([grpChildMorphSnaps[3], grpChildMorphSnaps[7], grpChildMorphSnaps[9]])}`
+					);
+
+					// Exercise inverseWorldPoints on a Group with active non-zero currentScaleOffset() during replace(srcCurve, dstCurve)
+					const offDstPt = new engine.Point([0, 0, 0]);
+					const offSrcCurve = new engine.Circle(1);
+					const offGrp = new engine.Group(offDstPt, offSrcCurve);
+					const extDstCurve = new engine.Rectangle(2, 2, { presence: 0 }).moveTo([5, 2, 0]);
+					const offInvScene = makeQuickScene('ScaleOffsetInverseWorldPoints', offGrp, extDstCurve);
+					offInvScene.beat('moveAndScaleGrp').play(offDstPt.animate.moveTo([6, 0, 0], { runTime: 0.5, rateFunc: engine.linear }));
+					offInvScene.beat('scaleGrp').play(offGrp.animate.scaleTo(2, { runTime: 0.5, rateFunc: engine.linear }));
+					offInvScene.beat('repInScaledGrp').play(engine.replace(offSrcCurve, extDstCurve, { runTime: 0.5, rateFunc: engine.linear }));
+					offInvScene.build().seek(1459); // t = 459ms of [1000..1460ms] replace window ([0, 0.92]) while offGrp has active scaleOffset!
+					assert.ok(
+						Math.hypot(offSrcCurve.center()[0] - 5, offSrcCurve.center()[1] - 2) < 0.05,
+						`replace() inside scaled Group with non-zero scaleOffset must land on world target [5, 2], got ${offSrcCurve.center()}`
+					);
+
+					// Unified samplesByTier across ALL 3 tiers (mobile, desktop, AND video — both mid-morph and at rest after morph)
+					const sbtCurve = new engine.Circle(1);
+					const sbtScene = makeQuickScene('UnifiedSamplesByTier', sbtCurve);
+					sbtScene
+						.beat('m')
+						.play(
+							engine.morph(sbtCurve, () => engine.regularPolygonPoints(5, 2), {
+								runTime: 1,
+								rateFunc: engine.linear,
+								samplesByTier: { mobile: 32, desktop: 64, video: 160 }
+							})
+						)
+						.build();
+					for (const [tier, expectedSamples] of [
+						['mobile', 32],
+						['desktop', 64],
+						['video', 160]
+					]) {
+						sbtScene.setRenderTier(tier);
+						sbtScene.seek(500);
+						assert.equal(sbtCurve.visiblePieces()[0].length, expectedSamples, `Mid-morph samplesByTier.${tier} must be ${expectedSamples}`);
+						sbtScene.seek(1000);
+						assert.equal(sbtCurve.visiblePieces()[0].length, expectedSamples, `Settled post-morph samplesByTier.${tier} must be ${expectedSamples}`);
+					}
+
+					// Default sample counts across all 3 tiers (48 mobile · 96 desktop · 128 video), non-congruent irrational-aspect mobile exact:true corner preservation,
+					// WebGL sync() #withEvalPass single-closure evaluation on BOTH Curve and Surface, live tinkerWeight mid-crossfade reactivity, and tier-switch seek determinism
+					const defSampleCurve = new engine.Circle(1);
+					const defSampleScene = makeQuickScene('DefaultTierSamples', defSampleCurve);
+					defSampleScene
+						.beat('m')
+						.play(engine.morph(defSampleCurve, () => engine.regularPolygonPoints(5, 2), { runTime: 1, rateFunc: engine.linear }))
+						.build();
+					defSampleScene.seek(500);
+					defSampleScene.setRenderTier('mobile');
+					assert.equal(defSampleCurve.visiblePieces()[0].length, 48, 'Default mobile morph sample count must be 48');
+					defSampleScene.setRenderTier('desktop');
+					assert.equal(defSampleCurve.visiblePieces()[0].length, 96, 'Default desktop morph sample count must be 96');
+					defSampleScene.setRenderTier('video');
+					assert.equal(defSampleCurve.visiblePieces()[0].length, 128, 'Default video morph sample count must be 128');
+
+					// Non-congruent 17.2-deg obtuse kink (< 25-deg resamplePiece snap threshold) genuinely tests subdividePieceExact(preserveCorners=true) on mobile:
+					// if preserveCorners were false on mobile, resamplePiece(48) would NOT snap 17.2 deg and uniform k/47 samples would miss [PI, 0, 0] by > 0.028.
+					const obtuseKinkA = new engine.Curve(
+						() => [
+							[0, 0, 0],
+							[Math.PI, 0, 0],
+							[Math.PI + 2 * Math.cos(0.3), 2 * Math.sin(0.3), 0]
+						],
+						{ closed: false, exact: true }
+					);
+					const obtuseKinkB = [
+						[0, 0, 0],
+						[1, 0, 0],
+						[2, 0.3, 0],
+						[3, 0.7, 0],
+						[4, 1.2, 0]
+					];
+					const obtuseMobileScene = new engine.Scene({ title: 'MobileExactObtuseVertex', renderTier: 'mobile' });
+					obtuseMobileScene
+						.add(obtuseKinkA)
+						.beat('m')
+						.play(
+							engine.morph(obtuseKinkA, () => obtuseKinkB, {
+								runTime: 1,
+								rateFunc: engine.linear,
+								tiers: { mobile: 'morph' }
+							})
+						)
+						.build();
+					obtuseMobileScene.seek(1); // frac = 0.001 > 1e-5 (active 48-sample morph!)
+					const obtuseMobilePts = obtuseKinkA.visiblePieces()[0];
+					assert.ok(
+						obtuseMobilePts.some((pt) => Math.hypot(pt[0] - Math.PI, pt[1]) < 0.005),
+						`exact:true non-congruent morph on mobile must preserve 17.2-deg vertex [PI, 0, 0] via subdividePieceExact (minDist=${Math.min(...obtuseMobilePts.map((pt) => Math.hypot(pt[0] - Math.PI, pt[1])))})`
+					);
+
+					const THREE_MOD = await import('three');
+					let fnEvalsA = 0;
+					let fnEvalsB = 0;
+					let surfEvalsA = 0;
+					let surfEvalsB = 0;
+					const xfRadParam = new engine.Param(1);
+					const fnCurveA = new engine.Curve(
+						() => {
+							fnEvalsA++;
+							return engine.circlePoints(xfRadParam.value, [0, 0, 0], 0, 24);
+						},
+						{ key: 'fn', fillOpacity: 0.4 }
+					);
+					const fnCurveB = new engine.Curve(
+						() => {
+							fnEvalsB++;
+							return engine.rectanglePoints(3, 2);
+						},
+						{ key: 'fn', fillOpacity: 0.4 }
+					);
+					const fnSurfA = new engine.Surface(
+						() => {
+							surfEvalsA++;
+							return engine.planeGrid(2, 2, 6, 6);
+						},
+						{ key: 'sfn' }
+					);
+					const fnSurfB = new engine.Surface(
+						() => {
+							surfEvalsB++;
+							return engine.saddleGrid(3, 0.8, 6, 6);
+						},
+						{ key: 'sfn' }
+					);
+					const fnGrpA = new engine.Group(fnCurveA, fnSurfA);
+					const fnGrpB = new engine.Group(fnCurveB, fnSurfB, { presence: 0 });
+					const fnXfScene = new engine.Scene({ title: 'SinglePassWebGLSyncEval', renderTier: 'mobile' });
+					fnXfScene.add(fnGrpA, fnGrpB).beat('x').play(engine.transformMatching(fnGrpA, fnGrpB, { runTime: 1, rateFunc: engine.linear })).build();
+					const glTestWorld = new THREE_MOD.Scene();
+					const glHandle = fnCurveA.createWebGL(glTestWorld);
+					const glSurfHandle = fnSurfA.createWebGL(glTestWorld);
+					const glCtx = {
+						camera: fnXfScene.camera,
+						width: 390,
+						height: 844,
+						resolveRole: () => [1, 1, 1],
+						resolveClipPlanes: () => []
+					};
+					fnXfScene.seek(230); // u = 0.25 of [0, 0.92]
+					const beforeA = fnEvalsA;
+					const beforeB = fnEvalsB;
+					const beforeSA = surfEvalsA;
+					const beforeSB = surfEvalsB;
+					glHandle.sync(glCtx);
+					glSurfHandle.sync(glCtx);
+					glHandle.dispose();
+					glSurfHandle.dispose();
+					assert.ok(
+						fnEvalsA - beforeA === 1 &&
+							fnEvalsB - beforeB === 1 &&
+							surfEvalsA - beforeSA === 1 &&
+							surfEvalsB - beforeSB === 1,
+						`WebGL sync() #withEvalPass must evaluate Curve & Surface form closures once per frame (dCurve=[${fnEvalsA - beforeA},${fnEvalsB - beforeB}], dSurf=[${surfEvalsA - beforeSA},${surfEvalsB - beforeSB}])`
+					);
+
+					// Live tinkerWeight change mid-crossfade immediately reflects new geometry on the very first read (zero stale frame)
+					xfRadParam.tinker(4); // spanA becomes 8 instead of 2
+					const widthTinkered = fnCurveA.bounds().width;
+					xfRadParam.tinkerWeight = 0; // unwind weight drops to 0 without seek() -> spanA returns to 2 immediately!
+					const widthUnwound = fnCurveA.bounds().width;
+					assert.ok(
+						widthTinkered > 5.5 && widthUnwound < 2.6,
+						`tinkerWeight change mid-crossfade must update bounds on very first read (tinkered=${widthTinkered}, unwound=${widthUnwound})`
+					);
+
+					// Mid-timeline setRenderTier switch determinism against fresh scene
+					const tierSwitchA = showcaseMod.createEngineShowcase();
+					const tierSwitchB = showcaseMod.createEngineShowcase();
+					tierSwitchA.scene.setRenderTier('mobile').build();
+					tierSwitchB.scene.setRenderTier('desktop').build();
+					tierSwitchA.scene.seek(tierSwitchA.scene.beats[2].startMs + 400);
+					tierSwitchA.scene.setRenderTier('desktop');
+					const tierProbeMs = tierSwitchA.scene.beats[5].startMs + 500;
+					tierSwitchA.scene.seek(tierProbeMs);
+					tierSwitchB.scene.seek(tierProbeMs);
+					assert.deepEqual(
+						snapshotScene(tierSwitchA.scene),
+						snapshotScene(tierSwitchB.scene),
+						'Seeking after mid-timeline setRenderTier(mobile -> desktop) must match fresh desktop scene identically'
+					);
+
+					const srfSmall = new engine.Surface(() => engine.planeGrid(2, 2, 6, 6), { key: 'sSpan' });
+					const srfLarge = new engine.Surface(() => engine.planeGrid(6, 6, 6, 6), { key: 'sSpan' });
+					const srfSpanGrpA = new engine.Group(srfSmall);
+					const srfSpanGrpB = new engine.Group(srfLarge, { presence: 0 });
+					const srfSpanScene = new engine.Scene({ title: 'SurfaceCrossfadeSpan', renderTier: 'mobile' });
+					srfSpanScene
+						.add(srfSpanGrpA, srfSpanGrpB)
+						.beat('x')
+						.play(engine.transformMatching(srfSpanGrpA, srfSpanGrpB, { runTime: 1, rateFunc: engine.linear }))
+						.build();
+					srfSpanScene.seek(230); // u = 0.25 of [0, 0.92] -> span lerps 2 -> 6 => 3.0!
+					assert.ok(
+						Math.abs(srfSmall.bounds().width - 3) < 0.05,
+						`Surface crossfade on mobile must scale span smoothly (expected ~3.0 at u=0.25, got ${srfSmall.bounds().width})`
+					);
+
+					// Param.isAnimated only turns true when compiled into a Scene (unused animate.set() still validates select default)
+					const unusedAnimParam = new engine.Param(99);
+					void unusedAnimParam.animate.set(1);
+					assert.equal(unusedAnimParam.isAnimated, false, 'Unused param.animate.set() spec must not mark Param.isAnimated');
+					assert.throws(() => {
+						const d = new engine.Point([0, 0, 0]);
+						const s = makeQuickScene('UnusedAnimSelect', d);
+						s.beat('b1').wait(0.2);
+						storyLib.defineStory({
+							title: 'UnusedAnimSelectStory',
+							scene: s,
+							beats: [
+								{
+									id: 'b1',
+									prose: 'P',
+									tinker: [
+										{
+											kind: 'select',
+											param: unusedAnimParam,
+											target: d,
+											options: [
+												{ label: 'Zero', value: 0 },
+												{ label: 'One', value: 1 }
+											]
+										}
+									]
+								}
+							]
+						});
+					}, /outside its options/i);
+
+					const playedAnimParam = new engine.Param(99);
+					const playedDot = new engine.Point([0, 0, 0]);
+					const playedAnimScene = makeQuickScene('PlayedAnimSelect', playedDot);
+					playedAnimScene.beat('b1').play(playedAnimParam.animate.set(1, { runTime: 0.3 }));
+					assert.equal(playedAnimParam.isAnimated, true, 'Compiled param.animate.set() must mark Param.isAnimated = true');
+					assert.doesNotThrow(() =>
+						storyLib.defineStory({
+							title: 'PlayedAnimSelectStory',
+							scene: playedAnimScene,
+							beats: [
+								{
+									id: 'b1',
+									prose: 'P',
+									tinker: [
+										{
+											kind: 'select',
+											param: playedAnimParam,
+											target: playedDot,
+											options: [
+												{ label: 'Zero', value: 0 },
+												{ label: 'One', value: 1 }
+											]
+										}
+									]
+								}
+							]
+						})
+					);
+
+					// stageDim lower bound (< 0), non-integer maxControls (1.5), moveTo + delayed frameCamera mid-flight vs explicit Bounds3D,
+					// and scroll-stutter invariants (SignalCell batched reset+seek commit & Deck/Stage scroll gates)
+					const firstId = story3.beats[0].id;
+					assert.throws(
+						() => deckContextMod.resolveStoryUI(story3, { beats: { [firstId]: { card: { stageDim: -0.1 } } } }),
+						/Invalid stageDim/i
+					);
+					assert.throws(
+						() => deckContextMod.resolveStoryUI(story3, { beats: { [firstId]: { tinker: { maxControls: 1.5 } } } }),
+						/Invalid maxControls/i
+					);
+
+					const delayedDot = new engine.Point([0, 0, 0]);
+					const delayedCamScene = makeQuickScene('DelayedFrameCamera', delayedDot);
+					delayedCamScene.beat('m').play(
+						delayedDot.animate.moveTo([4, 0, 0], { runTime: 1, rateFunc: engine.linear }),
+						delayedCamScene.frameCamera(delayedDot, { delay: 0.5, runTime: 0.5, rateFunc: engine.linear })
+					);
+					delayedCamScene.build().seek(1000);
+					assert.ok(
+						Math.abs(delayedCamScene.camera.x - 2) < 1e-3,
+						`Delayed frameCamera(shape) paired with moveTo([4,0,0]) must frame mid-flight position x=2 at tween start, got ${delayedCamScene.camera.x}`
+					);
+					const destBoxDot = new engine.Point([0, 0, 0]);
+					const destBoxScene = makeQuickScene('ExplicitBoundsFrameCamera', destBoxDot);
+					const destBox = { min: [3.9, -0.1, 0], max: [4.1, 0.1, 0], center: [4, 0, 0], width: 0.2, height: 0.2, depth: 0 };
+					destBoxScene.beat('m').play(
+						destBoxDot.animate.moveTo([4, 0, 0], { runTime: 1, rateFunc: engine.linear }),
+						destBoxScene.frameCamera(destBox, { runTime: 1, rateFunc: engine.linear })
+					);
+					destBoxScene.build().seek(1000);
+					assert.ok(
+						Math.abs(destBoxScene.camera.x - 4) < 1e-3,
+						`Explicit destination Bounds3D passed to frameCamera must frame destination x=4, got ${destBoxScene.camera.x}`
+					);
+
+					// Real SignalCell batching test using zero test-only fields on SignalCell (proves public surface is strictly { value, commit })
+					const batchCell = new compileBatchMod.SignalCell(10);
+					assert.deepEqual(
+						Object.getOwnPropertyNames(Object.getPrototypeOf(batchCell)).sort(),
+						['commit', 'constructor', 'value'],
+						'SignalCell prototype must expose zero test-only getters or fields'
+					);
+					compileBatchMod.withCompileBatch(() => {
+						batchCell.value = 0;
+						assert.equal(batchCell.value, 0, 'In-batch raw read sees intermediate 0');
+						batchCell.commit(); // manual commit inside batch flushes 0, then next write re-dirties
+						batchCell.value = 25;
+						assert.equal(batchCell.value, 25, 'In-batch raw read sees latest buffered 25');
+					});
+					// Before flushCompileBatch(), outside compileDepth > 0, dirty cell still returns #raw (25), and flushCompileBatch clears dirty set cleanly
+					assert.equal(batchCell.value, 25);
+					compileBatchMod.flushCompileBatch();
+					assert.equal(batchCell.value, 25);
+
+					// Behavioral screen-reader math sync test: collectVisibleMathML updates across scroll visibility, formula handoff, and LiveNumber tinker
+					const srParam = new engine.Param(1.5);
+					const srFormA = new engine.Formula(compileLatexFormula(String.raw`x =`), { presence: 0 });
+					const srFormB = new engine.Formula(compileLatexFormula(String.raw`y =`), { presence: 0 });
+					const srNum = new engine.LiveNumber(srParam, { decimals: 1, presence: 0 });
+					const srScene = makeQuickScene('ScreenReaderMathSync', srFormA, srFormB, srNum);
+					srScene.beat('show').play(engine.fadeIn(srFormA), engine.fadeIn(srNum), { runTime: 0.5, rateFunc: engine.linear });
+					srScene.beat('swap').play(engine.replace(srFormA, srFormB), { runTime: 0.5, rateFunc: engine.linear });
+					srScene.build();
+					const srMathNodes = srScene.shapes
+						.flatMap((s) => s.family())
+						.filter((n) => typeof n.accessibleMathML === 'function');
+					srScene.seek(0);
+					const srCache0 = deckContextMod.collectVisibleMathML(srMathNodes, undefined);
+					assert.equal(srCache0.items.length, 0, 'Hidden math shapes at t=0 emit 0 visible MathML items');
+					srScene.seek(500);
+					const srCache1 = deckContextMod.collectVisibleMathML(srMathNodes, srCache0);
+					assert.equal(srCache1.items.length, 2, 'Settled Beat 0 emits Formula + LiveNumber MathML');
+					assert.ok(srCache1.key.includes('1.5'), `LiveNumber MathML must reflect 1.5 (got ${srCache1.key})`);
+					const srCache1Repeat = deckContextMod.collectVisibleMathML(srMathNodes, srCache1);
+					assert.equal(srCache1Repeat, srCache1, 'Unchanged stage state must reuse cached MathML items reference');
+					srParam.tinker(4.2);
+					const srCacheTinker = deckContextMod.collectVisibleMathML(srMathNodes, srCache1);
+					assert.notEqual(srCacheTinker, srCache1, 'Tinkering LiveNumber must refresh visible MathML');
+					assert.ok(srCacheTinker.key.includes('4.2'), `Tinkered LiveNumber MathML must reflect 4.2 (got ${srCacheTinker.key})`);
+					srScene.seek(1000);
+					const srCache2 = deckContextMod.collectVisibleMathML(srMathNodes, srCacheTinker);
+					assert.ok(
+						srCache2.items.some((it) => it.id === srFormB.id) &&
+							!srCache2.items.some((it) => it.id === srFormA.id),
+						'After replace(FormA, FormB), visible MathML must swap FormA out and FormB in'
+					);
+
+					// Palette SSR_DARK & SSR_PAPER in palette.ts stay 100% synchronized with :root tokens in app.css,
+					// AND both Ocean Coral (:root) and Carbon (:root[data-theme='carbon']) paper palettes satisfy >= 5.5:1 WCAG AA contrast!
+					const rawAppCss = fs.readFileSync(path.join(root, 'src/app.css'), 'utf8');
+					const rootBlockMatch = rawAppCss.match(/:root\s*\{([\s\S]*?)\n\}/);
+					const carbonBlockMatch = rawAppCss.match(/:root\[data-theme='carbon'\]\s*\{([\s\S]*?)\n\}/);
+					assert.ok(rootBlockMatch && carbonBlockMatch, 'Could not locate :root and carbon theme blocks in src/app.css');
+					const rootBlock = rootBlockMatch[1];
+					const carbonBlock = carbonBlockMatch[1];
+					const parseBlockHex = (block, varName) => {
+						const m = block.match(new RegExp(`${varName}\\s*:\\s*#([0-9a-fA-F]{6})`));
+						assert.ok(m, `Missing ${varName} hex token in src/app.css`);
+						const n = Number.parseInt(m[1], 16);
+						return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+					};
+					const relLuminance = ([r, g, b]) => {
+						const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+						return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+					};
+					const contrastRatio = (rgbA, rgbB) => {
+						const l1 = relLuminance(rgbA);
+						const l2 = relLuminance(rgbB);
+						return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+					};
+					const roleVarPairs = [
+						['paper', '--bg'],
+						['ink', '--ink'],
+						['muted', '--muted'],
+						['accent', '--role-accent'],
+						['secondary', '--role-secondary'],
+						['tertiary', '--role-tertiary'],
+						['positive', '--role-positive'],
+						['danger', '--role-danger']
+					];
+					const coralBgPaper = parseBlockHex(rootBlock, '--bg-paper');
+					const carbonBgPaper = parseBlockHex(carbonBlock, '--bg-paper');
+					for (const [roleName, cssPrefix] of roleVarPairs) {
+						const expectedDark = parseBlockHex(rootBlock, `${cssPrefix}-dark`);
+						const expectedPaper = parseBlockHex(rootBlock, `${cssPrefix}-paper`);
+						const carbonPaper = parseBlockHex(carbonBlock, `${cssPrefix}-paper`);
+						const gotDark = paletteMod.DEFAULT_ENDPOINTS.dark[roleName];
+						const gotPaper = paletteMod.DEFAULT_ENDPOINTS.paper[roleName];
+						for (let c = 0; c < 3; c++) {
+							assert.ok(
+								Math.abs(gotDark[c] - expectedDark[c]) <= 0.002 &&
+									Math.abs(gotPaper[c] - expectedPaper[c]) <= 0.002,
+								`palette.ts DEFAULT_ENDPOINTS.${roleName} drifted from app.css ${cssPrefix}`
+							);
+						}
+						if (roleName !== 'paper') {
+							const coralRatio = contrastRatio(expectedPaper, coralBgPaper);
+							const carbonRatio = contrastRatio(carbonPaper, carbonBgPaper);
+							assert.ok(
+								coralRatio >= 5.5 && carbonRatio >= 5.5,
+								`Paper role "${roleName}" must meet >= 5.5:1 WCAG AA contrast in both themes (coral=${coralRatio.toFixed(2)}, carbon=${carbonRatio.toFixed(2)})`
+							);
+						}
+					}
+
+					// Behavioral tests for createDeckScrollSync + real SSR render of Stage.svelte reading getMathSyncTick() from Deck context!
+					const syncCtrl = deckContextMod.createDeckScrollSync();
+					assert.equal(syncCtrl.scrollActive, false);
+					assert.equal(syncCtrl.mathSyncTick, 1);
+					assert.equal(syncCtrl.onManualScrollDelta(24), true, 'Scroll delta > 0.05px marks scrollActive = true');
+					assert.equal(
+						deckContextMod.shouldRunDeckIdle({
+							idle: true,
+							playing: false,
+							autoScrollActive: false,
+							scrollActive: syncCtrl.scrollActive,
+							hasIdleHandlers: true,
+							reducedMotion: false
+						}),
+						false,
+						'Active scrollSync.scrollActive pauses shouldRunDeckIdle'
+					);
+					const settledState = syncCtrl.onSettle();
+					assert.equal(settledState.scrollActive, false, 'onSettle clears scrollActive');
+					assert.equal(settledState.scrollSettledTick, 1, 'onSettle increments scrollSettledTick');
+					assert.equal(settledState.mathSyncTick, 2, 'onSettle increments mathSyncTick for Stage spoken math');
+					assert.equal(syncCtrl.onTinker(), 3, 'onTinker increments mathSyncTick for Stage spoken math');
+
+					// Real Svelte SSR render of StoryPlayer -> Deck -> Stage proving Deck registers getMathSyncTick() and Stage calls it during MathML evaluation
+					const { render: ssrRender } = await vite.ssrLoadModule('svelte/server');
+					const StageComp = (await vite.ssrLoadModule('/src/lib/ui/Stage.svelte')).default;
+					const StoryPlayerComp = (await vite.ssrLoadModule('/src/lib/ui/StoryPlayer.svelte')).default;
+					const ssrMathParam = new engine.Param(7.5);
+					const ssrFormula = new engine.Formula(compileLatexFormula(String.raw`E = mc^2`));
+					const ssrNum = new engine.LiveNumber(ssrMathParam, { decimals: 1 });
+					const ssrStageScene = makeQuickScene('SSRStageMathWiring', ssrFormula, ssrNum);
+					ssrStageScene.beat('b1').wait(0.2);
+					const ssrPlayerStory = storyLib.defineStory({
+						title: 'SSRPlayerMathStory',
+						scene: ssrStageScene,
+						beats: [{ id: 'b1', prose: 'Hook' }]
+					});
+					const ssrPlayerOut = ssrRender(StoryPlayerComp, { props: { story: ssrPlayerStory } });
+					assert.ok(
+						ssrPlayerOut.body.includes('sr-mathml') && ssrPlayerOut.body.includes('7.5') && ssrPlayerOut.body.includes('<math'),
+						'Rendered StoryPlayer -> Deck -> Stage must output hidden .sr-mathml containing Formula & LiveNumber MathML'
+					);
+					ssrMathParam.tinker(9.8);
+					const ssrOut2 = ssrRender(StageComp, { props: { scene: ssrStageScene } });
+					assert.ok(
+						ssrOut2.body.includes('9.8') && !ssrOut2.body.includes('7.5'),
+						'Rendered Stage.svelte must output updated LiveNumber 9.8 MathML after Param.tinker()'
+					);
+
+					// Behavioral tests for shouldRunDeckIdle scroll-pause gate
+					const baseIdleState = {
+						idle: true,
+						playing: false,
+						autoScrollActive: false,
+						scrollActive: false,
+						hasIdleHandlers: true,
+						reducedMotion: false
+					};
+					assert.equal(deckContextMod.shouldRunDeckIdle(baseIdleState), true, 'Settled deck with idle handlers runs idle loop');
+					assert.equal(
+						deckContextMod.shouldRunDeckIdle({ ...baseIdleState, scrollActive: true }),
+						false,
+						'Active manual scroll must pause Deck idle loop'
+					);
+					assert.equal(
+						deckContextMod.shouldRunDeckIdle({ ...baseIdleState, playing: true }),
+						false,
+						'Active Play auto-scroll must pause Deck idle loop'
+					);
+					assert.equal(
+						deckContextMod.shouldRunDeckIdle({ ...baseIdleState, hasIdleHandlers: false }),
+						false,
+						'Scene without onIdle handlers must not spin empty rAF loop'
+					);
+					assert.equal(
+						deckContextMod.shouldRunDeckIdle({ ...baseIdleState, reducedMotion: true }),
+						false,
+						'prefers-reduced-motion must disable Deck idle loop'
+					);
+				}
 			}
 		}
 
 		console.log(
-			'✓ NYT scroll-phase table, overlapping 150px unwind, 920px resize, Tinker scope (1280x720 & 390x844) & a11y verified'
+			'✓ Multi-step transform pivots, 3-tier morph profiles, Formula class numbering & ±1ms boundary sweep verified'
 		);
 	}
 } finally {

@@ -22,31 +22,38 @@
 4. **One Continuous Visual Story & Single-Focus NYT Rhythm:**
    - Each beat flows through `[ Beat Card (hook) ] ──► [ Scroll-Driven Animation ] ──► [ Tinker Phase (if beat has params) ]` with an overlapping `150px` scroll-driven unwind. **Scroll is the single driver of every frame.**
    - **`<Beat>` prose is an attention hook, never a caption:** Keep `<Beat>` cards short (2–4 sentences) framing the question, intuition, or real historical paper/authors. **NEVER** point at shapes on screen in `<Beat>` prose (no *"this circle"*, *"the red line"*, *"above"*); draw all mid-animation explanations directly on the stage with `Arrow`, `Callout`, `Formula`, and `LiveNumber`.
-   - **Tinker controls & Beat cards are independently settable per beat (`$lib/ui` `StoryUIConfig`):** Every `TinkerControl` in `story.svelte.ts` is scoped to objects visible at that beat's settled end frame (`effectiveOpacity > 0.01`, inside the viewport, and clear of the Tinker card at `1280×720` Desktop and `390×844` Mobile), with optional `carryOver: true` when a beat wants to preserve a shared `Param` override. All visual card layout (`card: { place?, mobilePlace?, stageDim?, enabled? }`, `tinker: { place?, mobilePlace?, entryFade?, maxControls? }`, and overlay pixel `offset`s) lives strictly in `$lib/ui` (`ui-config.ts` / `<StoryPlayer ui={...} />`), never in `story.svelte.ts` or `scene.svelte.ts`.
+   - **Tinker controls & Beat cards are independently settable per beat (`$lib/ui` `StoryUIConfig`):** Every `TinkerControl` in `story.svelte.ts` is scoped to objects visible at that beat's settled end frame (`effectiveOpacity > 0.01`, inside the viewport, and clear of the Tinker card at `1280×720` Desktop and `390×844` Mobile). All visual card layout (`card: { place?, mobilePlace?, stageDim?, enabled? }`, `tinker: { place?, mobilePlace?, entryFade?, maxControls? }`, and overlay pixel `offset`s) lives strictly in `$lib/ui` (`ui-config.ts` / `<StoryPlayer ui={...} />`), never in `story.svelte.ts` or `scene.svelte.ts`.
    - Transform existing shapes across beats (`morph`, `replace`, `transformMatching`, `saveState` / `restore`) rather than wiping the screen and spawning unrelated diagrams on every beat.
    - **Never** mention third-party implementation libraries (`Three.js`, `Anime.js`, `WebGL`, `Mobject`, `VMobject`) in `<Beat>` cards. Follow `.claude/tropes.md` if present for writing tone and prose quality.
-5. **Assess Reviews Against `DESIGN.md` — Never Apply Blindly at Face Value:**
-   - When given a code or design review, **do NOT blindly execute every bullet**. First weigh each item against [`DESIGN.md`](./DESIGN.md), the 3-layer separation (`$lib/engine` · `$lib/story` · `$lib/ui`), existing test invariants, and explicit user decisions (such as keeping single-line Beat section headers or keeping fonts strictly inside `$lib/ui`).
+5. **Motivated Moves & Zero UI/Story Slop:**
+   - **Every camera move and motion verb must be mathematically motivated:** Only pitch, yaw, zoom, or animate with `moveCamera`, `frameCamera`, `rotate`, `wiggle`, `flash`, or `onIdle` when revealing real geometry or a state transition (e.g., pitching into 3D as a 1D curve extrudes into a surface). Never add unmotivated camera orbits or `wiggle()` flourishes just to make a beat look busy.
+   - **Do NOT cargo-cult `/engine`'s API furniture into real `/tinkertales/<slug>` stories:** `/engine` (`src/routes/engine/story.svelte.ts`) displays `code` pills and API-list `section` headers *only* because it is the interactive API reference. In real Tinkertales:
+     - Leave `code` unset on beats (typeset all equations directly on the stage via `Formula(String.raw\`...\`)`).
+     - Leave `tinkerPrompt` unset whenever slider/toggle labels already speak for themselves; include `tinkerPrompt` only when posing a genuine "what-if" question or invariant test.
+     - Use `section` / `kicker` only for real historical or structural context (e.g., `"Riemann · 1859"`), never decorative monospace eyebrows, fake telemetry badges, emojis, or UI-chrome narration.
+6. **Assess Reviews Against `DESIGN.md` & Communicate via Block Diagrams (Never Essays):**
+   - **Block diagrams over essays:** Always explain architecture, coordinate math, and review assessments with concise ASCII block diagrams and tables — never walls of prose.
+   - When given a code or design review, **do NOT blindly execute every bullet**. First weigh each item against [`DESIGN.md`](./DESIGN.md), the 3-layer separation (`$lib/engine` · `$lib/story` · `$lib/ui`), existing test invariants, and explicit product decisions (`RenderTier` in `$lib/engine` for default fallbacks + artist-authored morphs in `scene.svelte.ts`, unified live-center pivot law for `scale` + `rotate`, Beat section headers, fonts strictly in `$lib/ui`).
    - Accept genuine bugs/improvements, **push back explicitly** on suggestions that blur layer boundaries or undo intentional product choices, and audit every existing call-site whenever a primitive's behavior changes.
 
 ---
 
 ## 2. Complete `$lib` Public API Reference
 
-See [`src/routes/engine/scene.svelte.ts`](./src/routes/engine/scene.svelte.ts), [`src/routes/engine/story.svelte.ts`](./src/routes/engine/story.svelte.ts), and [`src/routes/engine/+page.svelte`](./src/routes/engine/+page.svelte) for a working reference exercising the full API.
+See [`src/routes/engine/scene.svelte.ts`](./src/routes/engine/scene.svelte.ts), [`src/routes/engine/story.svelte.ts`](./src/routes/engine/story.svelte.ts), [`src/routes/engine/ui-config.ts`](./src/routes/engine/ui-config.ts), and [`src/routes/engine/+page.svelte`](./src/routes/engine/+page.svelte) for a working reference exercising the full API.
 
 ### A. Core Scene, Beats & Parameters (`$lib/engine`)
 | API | Usage |
 | :--- | :--- |
-| `new Scene({ title, frameWidth?, frameHeight?, camera?, defaults?, roles? })` | Root lesson scene, deterministic timeline clock & optional custom `ColorRole`s. |
+| `new Scene({ title, frameWidth?, frameHeight?, camera?, defaults?, roles?, renderTier? })` | Root lesson scene, deterministic timeline clock, viewer `RenderTier` (`'mobile' \| 'desktop' \| 'video'`), & optional custom `ColorRole`s. |
 | `scene.add(...shapes)` | Registers top-level shapes/groups/actors on stage. |
 | `scene.beat(id, { label?, weight?, params?, cues? })` | Opens a named timeline beat `[startMs, endMs)` (narrative & Tinker controls bind in `defineStory` via `$lib/story`). |
 | `scene.play(...anims, { runTime?, rateFunc? }?)` | Schedules animations in parallel at the current cursor (`{ runTime }` overrides/scales child durations). |
 | `scene.wait(seconds?)` | Holds stage state cleanly for `seconds` (default `0.45`). |
 | `scene.moveCamera(pose, opts?)` | Returns an `AnimSpec` (pass to `scene.play(...)`) animating `{ x, y, z, yaw, pitch, zoom }`. |
-| `scene.frameCamera(targets, { padding?, yaw?, pitch?, runTime? })` | Returns an `AnimSpec` (pass to `scene.play(...)`) framing a `Shape`, non-empty `Shape[]`, or `Bounds3D` inside the safe frustum. |
+| `scene.frameCamera(targets, { padding?, yaw?, pitch?, runTime? })` | Returns an `AnimSpec` (pass to `scene.play(...)`) framing `targets`' resting bounds at tween start inside the safe frustum (pass an explicit destination `Bounds3D` box when moving a shape and framing its destination in the same `play()`). |
 | `scene.onIdle((beatIdleSec, dtSec) => ...)` | Pure ambient callback of `beatIdleSec` (`0` at `beatIdleSec = 0`, paired with `shape.setIdleRotation(axis, angle)`). |
-| `new Param(initial, { label?, min?, max?, step? })` | Reactive number (`param.value`, `param.animate.set(to, opts)`). Supports `'slider'`, `'toggle'` (`0..1`), and `'select'` in `tinker`. |
+| `new Param(initial, { label?, min?, max?, step?, unit?, discrete? })` | Reactive number (`param.value`, `param.animate.set(to, opts)`). Supports `'slider'`, `'toggle'` (`0..1`), and `'select'` in `tinker`. |
 
 ### B. Shapes, Groups & Coordinate Frames
 | Shape / Helper | Usage |
@@ -69,7 +76,7 @@ See [`src/routes/engine/scene.svelte.ts`](./src/routes/engine/scene.svelte.ts), 
 | `NumberLine({ range, length, step, origin, arrows? })` | 1D coordinate line (`toStage`, `fromStage`, `pointAtValue(x)`, `ticks`). |
 | `VectorField((p) => Vec3, { xRange, yRange, zRange?, step?, scale? })` | Reactive 2D/3D arrow lattice driven by any vector function. |
 | `Formula(String.raw\`...\`, { partRoles?, screenFacing?, stageSpace?, scale?, role? })` | Build-time MathJax Computer Modern LaTeX stage shape (`1 em = 0.38` stage units across all formulas; `screenFacing: true` keeps constant screen size & draws on top; `stageSpace: true` pins coordinates to the safe 2D stage frame immune to camera pitch/zoom; hidden MathML exposed for screen readers). Unmarked glyphs get automatic `(symbol, occurrence)` keys (`A#1`, `2#1`) — note that twin symbols like a coefficient `2` and exponent `2` can pair across structural changes unless disambiguated with `\class{coef}{2}` / `\class{exp}{2}` (accessible via `formula.part('coef')`). Always pass a direct `String.raw\`...\`` literal; never alias `Formula` or build dynamic strings. |
-| `LiveNumber(paramOrFn, { decimals?, showSign?, screenFacing?, stageSpace?, role? })` | Reactive signed tabular number (`0.50 em` equal digit widths, pinned decimal point, zero jitter; compose beside a `Formula` inside `new Group(label, num, { screenFacing: true })` so both share one billboard anchor at any zoom). |
+| `LiveNumber(paramOrFn, { decimals?, showSign?, minIntegerDigits?, reserveSign?, screenFacing?, stageSpace?, role? })` | Reactive signed tabular number (`0.50 em` equal digit widths, pinned decimal point, zero jitter; compose beside a `Formula` inside `new Group(label, num, { screenFacing: true })` so both share one billboard anchor at any zoom). |
 | `SpaceGrid({ span?, opacity?, ...style })` | Subtle 3D reference coordinate grid + XYZ axes. |
 | **Pure Generators** | `linePoints`, `bendingArcPoints`, `circlePoints`, `regularPolygonPoints`, `polygonPoints`, `rectanglePoints`, `bezierPoints`, `svgPathPoints`, `planeGrid`, `sphereGrid`, `saddleGrid`, `sweptTubeGrid`, `PLATONIC_SOLIDS`, `dualPolyhedron`. |
 | **Placement & State Methods on `Shape`** | `.moveTo(pt)`, `.shift(delta)`, `.scaleBy(k)`, `.nextTo(target, dir, buff)`, `.alignTo(target, dir)`, `.fitTo({ width, height })`, `.wrapAround(target, buff)`, `.warp(fn)`, `.setClipPlane(plane)`, `.setRole(role)`, `.attach(name, fn)`, `.saveState()`, `.animate.moveTo/shift/scaleTo/setOpacity/set`. |
@@ -78,14 +85,14 @@ See [`src/routes/engine/scene.svelte.ts`](./src/routes/engine/scene.svelte.ts), 
 | Verb | Usage |
 | :--- | :--- |
 | **Creation / Presence** | `draw(curve)`, `erase(curve)`, `drawThenFill(curve, fillOpacity)`, `write(formulaOrCurve, { lagRatio? })`, `fadeIn(shape, { shift? })`, `fadeOut(shape, { shift? })`, `growFrom(shape, origin)` |
-| **Transform & Style** | `morph(curveOrSurface, nextForm, { arcAngle? })`, `replace(fromShape, toShape)`, `transformMatching(fromGroup, toGroup, { arcAngle?, keyMap? })` *(retires `fromGroup` via `presence = 0` while children retain their own `presence`, so fading `fromGroup` back in restores its parts)*, `recolor(shape, toRole)`, `restore(shape, { state? })`, `rotate(shape, angleRad, { axis?, about? })`, `moveAlong(shape, curve)`, `setWireframe(surfaceOrSolid, wf)` |
+| **Transform & Style** | `morph(curveOrSurface, nextForm, { arcAngle?, tiers?, samplesByTier? })`, `replace(fromShape, toShape, opts?)`, `transformMatching(fromGroup, toGroup, { arcAngle?, keyMap?, tiers?, samplesByTier? })` *(retires `fromGroup` via `presence = 0` while children retain their own `presence`, so fading `fromGroup` back in restores its parts; defaults to `'crossfade'` glide on `'mobile'`, `'morph'` on `'desktop'`/`'video'`)*, `recolor(shape, toRole)`, `restore(shape, { state? })`, `rotate(shape, angleRad, { axis?, about? })`, `moveAlong(shape, curve)`, `setWireframe(surfaceOrSolid, wf)` |
 | **Emphasis** | `pulse(shape, scaleFactor?)`, `indicate(shape, toRole?, scaleFactor?)`, `wiggle(shape, { angleRad?, nWiggles? })`, `flash(curve)` |
 | **Composition** | `parallel(...anims)`, `sequence(...anims)`, `stagger(groupOrItems, buildFn, lagRatio?, opts?)`, plus `window: [start01, end01]` & `delay` on any motion |
 | **Rate Functions** | `smooth` (default), `linear`, `doubleSmooth`, `rushInto`, `rushFrom`, `thereAndBack` |
 | **Direction Constants** | `ORIGIN`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `IN`, `OUT`, `PI`, `TAU`, `DEGREES` |
 
 ### D. Story Contract (`$lib/story`) & Web UI (`$lib/ui`)
-- **`defineStory({ title, kicker?, scene, paperMix?, beats, attaches?, callouts? })`** (`$lib/story`): Pure TypeScript Story definition (zero Svelte/DOM/CSS/fonts/screen-zones; supports per-beat/per-control `carryOver`) ready for both Web UI and future Video export.
+- **`defineStory({ title, kicker?, scene, paperMix?, idle?, beats, attaches?, callouts? })`** (`$lib/story`): Pure TypeScript Story definition (zero Svelte/DOM/CSS/fonts/screen-zones) ready for both Web UI and future Video export.
 - **`<StoryPlayer {story} ui={...} />`** (`$lib/ui`): Renders any `Story` interactively across Desktop (`>= 920px`) and Mobile (`< 920px`), with per-beat configurable Beat & Tinker cards (`StoryUIConfig`) and typography isolated in `src/lib/ui/typography.css`.
 - Low-level `$lib/ui` primitives (`<Deck>`, `<Beat>`, `<Stage>`, `<StageAttach>`, `<Callout>`) remain available when needed.
 
@@ -93,8 +100,17 @@ See [`src/routes/engine/scene.svelte.ts`](./src/routes/engine/scene.svelte.ts), 
 
 ## 3. How to Add a New Tinkertale
 
+```text
+src/routes/tinkertales/<slug>/
+├── (optional) *.ts    Custom procedural geometry, point/grid generators & Actor rigs
+├── scene.svelte.ts    ONLY $lib/engine — builds Shapes/Actors + bespoke morphs (or relies on Engine RenderTier defaults)
+├── story.svelte.ts    ONLY $lib/story  — defineStory({ beats, attaches, callouts }) (0 Svelte · 0 DOM · 0 screen zones)
+├── ui-config.ts       ONLY $lib/ui     — Desktop & Mobile Beat/Tinker card placement & pixel offsets
+└── +page.svelte       <StoryPlayer {story} {ui} />
+```
+
 1. Create files in `src/routes/tinkertales/<slug>/`:
-   - **`scene.svelte.ts`**: Builds `Scene`, `Param`s, `Shape`s, custom `Actor`s, and `scene.beat(...)` / `scene.play(...)` steps using **ONLY `$lib/engine`**.
+   - **`scene.svelte.ts`** *(+ optional tale helper `.ts` files)*: Builds `Scene`, `Param`s, `Shape`s, custom `Actor`s, and `scene.beat(...)` / `scene.play(...)` steps using **ONLY `$lib/engine`**. When a transition needs a custom hero morph (or per-tier tuning via `{ tiers, samplesByTier }`), author it here; otherwise omit custom morph math and let `$lib/engine`'s active `RenderTier` (`'mobile' | 'desktop' | 'video'`) fallback run.
    - **`story.svelte.ts`**: Calls `defineStory(...)` from **`$lib/story`** pairing beats with narrative prose, `tinker` `Param` controls, `attaches`, and `callouts` (**zero `$lib/ui` / zero Svelte / zero screen zones**).
    - **`+page.svelte`** *(+ optional `ui-config.ts`)*: Thin wrapper importing `{ StoryPlayer } from '$lib/ui'` and mounting `<StoryPlayer {story} ui={...} />`.
 2. Link the new Tinkertale card on `src/routes/tinkertales/+page.svelte` (using `resolve('/tinkertales/<slug>')`).

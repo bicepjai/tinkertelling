@@ -4,8 +4,8 @@
  *
  * A Story packages strictly what a Tinkertale teaches and animates:
  *  1. Its `Scene` (built-in `Shape`s + custom `Actor`s and beat-by-beat choreography from `$lib/engine`)
- *  2. Its beat narrative (`section`, `title`, `prose`, optional `code`), interactive `TinkerControl`s
- *     (including per-beat / per-control `carryOver`), and semantic stage `attaches` / `callouts`.
+ *  2. Its beat narrative (`section`, `title`, `prose`, optional `code`), interactive `TinkerControl`s,
+ *     and semantic stage `attaches` / `callouts`.
  *
  * How and where Beat cards, Tinker cards, and callout leader offsets sit on screen is configured
  * strictly in the viewer layer (`$lib/ui` for Web Desktop & Mobile, or a future Video Renderer).
@@ -17,8 +17,6 @@ type TinkerControlCommon = {
 	target: Shape | readonly Shape[];
 	label?: string;
 	role?: ColorRole;
-	/** When `true`, preserves the reader's override from an earlier beat instead of resetting on entry. */
-	carryOver?: boolean;
 };
 
 /**
@@ -67,7 +65,30 @@ export function resolveTinkerControlMeta(ctrl: TinkerControl): {
 /** Validates that every `TinkerControl` references at least one valid `target` `Shape`. */
 export function validateTinkerTargets(beatId: string, controls?: readonly TinkerControl[]): void {
 	if (!controls) return;
+	const seenParams = new Set<Param>();
 	for (const ctrl of controls) {
+		if (seenParams.has(ctrl.param)) {
+			throw new Error(
+				`Duplicate Param "${ctrl.param?.label ?? 'param'}" in beat "${beatId}" tinker controls.`
+			);
+		}
+		seenParams.add(ctrl.param);
+		if (ctrl.kind === 'select') {
+			if (!ctrl.options || ctrl.options.length === 0) {
+				throw new Error(
+					`Tinker select control for "${ctrl.param?.label ?? 'param'}" on beat "${beatId}" must provide at least one option.`
+				);
+			}
+			if (
+				ctrl.param &&
+				!ctrl.param.isAnimated &&
+				!ctrl.options.some((opt) => Math.abs(opt.value - ctrl.param.initial) < 1e-6)
+			) {
+				throw new Error(
+					`Tinker select control for "${ctrl.param.label}" on beat "${beatId}" has initial Param value (${ctrl.param.initial}) outside its options [${ctrl.options.map((o) => o.value).join(', ')}].`
+				);
+			}
+		}
 		const rawTarget = ctrl.target;
 		const targets = Array.isArray(rawTarget) ? rawTarget : rawTarget ? [rawTarget] : [];
 		if (targets.length === 0 || targets.some((t) => !t || typeof t.bounds !== 'function')) {
@@ -106,8 +127,6 @@ export type StoryBeat = {
 	code?: string;
 	tinker?: readonly TinkerControl[];
 	tinkerPrompt?: string;
-	/** Beat-level default for `carryOver` across all `tinker` controls in this beat (`false` by default). */
-	carryOver?: boolean;
 };
 
 export type StoryConfig = {
@@ -115,7 +134,6 @@ export type StoryConfig = {
 	kicker?: string;
 	scene: Scene;
 	paperMix?: () => number;
-	audioSrc?: string;
 	idle?: boolean;
 	beats: readonly StoryBeat[];
 	attaches?: readonly StoryAttach[];
@@ -157,12 +175,29 @@ export function defineStory(config: StoryConfig): Story {
 				sb.id,
 				sb.tinker.map((ctrl) => ({
 					param: ctrl.param,
-					discrete: ctrl.kind === 'toggle' || ctrl.kind === 'select',
-					carryOver: ctrl.carryOver ?? sb.carryOver ?? false
+					discrete: ctrl.kind === 'toggle' || ctrl.kind === 'select'
 				}))
 			);
 		}
 		byId.set(sb.id, sb);
+	}
+
+	const seenAttachIds = new Set<string>();
+	for (const att of config.attaches ?? []) {
+		if (!att.id) continue;
+		if (seenAttachIds.has(att.id)) {
+			throw new Error(`Duplicate attach id "${att.id}" in Story "${config.title}".`);
+		}
+		seenAttachIds.add(att.id);
+	}
+
+	const seenCalloutIds = new Set<string>();
+	for (const c of config.callouts ?? []) {
+		if (!c.id) continue;
+		if (seenCalloutIds.has(c.id)) {
+			throw new Error(`Duplicate callout id "${c.id}" in Story "${config.title}".`);
+		}
+		seenCalloutIds.add(c.id);
 	}
 
 	return {

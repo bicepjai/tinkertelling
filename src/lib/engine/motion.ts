@@ -36,27 +36,13 @@ import {
 	resolvePoint,
 	type ColorTarget,
 	type MorphStepOptions,
+	type MorphTierOptions,
 	type MorphableShape,
-	type SavedShapeState
+	type SavedShapeState,
+	type ScalePivotOffset
 } from './shape.svelte.ts';
 import { Solid, Surface } from './surface.svelte.ts';
-import type { AnimSpec, MotionTiming, TweenSpec } from './timeline.ts';
-
-function onceAtStart<T>(
-	label: string,
-	setup: (localStartMs: number, durationMs: number) => T
-): (localStartMs: number, durationMs: number) => T {
-	let compiled = false;
-	return (localStartMs, durationMs) => {
-		if (compiled) {
-			throw new Error(
-				`Animation "${label}" was already compiled and cannot be reused across multiple play() calls; create a fresh spec for each play().`
-			);
-		}
-		compiled = true;
-		return setup(localStartMs, durationMs);
-	};
-}
+import { onceAtStart, type AnimSpec, type MotionTiming, type TweenSpec } from './timeline.ts';
 
 function progressStep(
 	label: string,
@@ -85,7 +71,7 @@ function progressStep(
 	};
 }
 
-function pushRotationTo(shape: Shape, targetLocalQuat: Quat, progress: Param, about: Vec3): void {
+function pushRotationTo(shape: Shape, targetLocalQuat: Quat, progress: Param, about?: Vec3): void {
 	const qDelta = mulQuat(targetLocalQuat, conjQuat(shape.timelineQuat));
 	const { axis, angleRad } = quatToAxisAngle(qDelta);
 	if (Math.abs(angleRad) > 1e-6) {
@@ -256,9 +242,9 @@ export function write(
 		const s = idx * lag * unitSpan;
 		const e = Math.min(1, s + unitSpan);
 		const span = Math.max(1e-3, e - s);
-		const drawEndWin = s + span * 0.72;
-		const fillStartWin = s + span * 0.4;
-		const taperStartWin = s + span * 0.56;
+		const drawEndWin = s + span * 0.55;
+		const fillStartWin = drawEndWin;
+		const taperStartWin = s + span * 0.68;
 
 		const shouldAnimateFill = (initFill: number) =>
 			(opts.fillOpacity !== undefined && (glyph.defaultClosed || initFill > 1e-4)) ||
@@ -530,6 +516,14 @@ export function replace(
 			window: opts.window,
 			delay: opts.delay,
 			animations: [
+				{
+					kind: 'tween',
+					label: `replace.holdDst(${toShape.name})`,
+					target: toShape,
+					props: { presence: [0, 0] },
+					window: [0, 0.92],
+					rateFunc: linear
+				},
 				morphToTargetTween(`replace(${fromShape.name}->${toShape.name})`, fromShape, dst, opts, () => {
 					preCursor = fromShape.morphCursor;
 				}),
@@ -578,10 +572,10 @@ export function rotate(
 		throw new Error('Rotation axis must be a non-zero 3D vector.');
 	}
 	return progressStep(`rotate(${shape.name})`, timing, (progress) => {
-		const localAbout: Vec3 =
+		const localAbout: Vec3 | undefined =
 			about !== undefined
 				? subVec(shape.unwarpInParent(about), shape.position)
-				: shape.stepStartAbout();
+				: shape.defaultRotAbout();
 		shape.rotSteps.push({ axis, angleRad, progress, about: localAbout });
 	});
 }
@@ -592,27 +586,52 @@ export function growFrom(
 	origin: Shape | Vec3 | (() => Vec3),
 	opts: MotionTiming = {}
 ): AnimSpec {
-	return {
-		kind: 'tween',
-		label: `growFrom(${shape.name})`,
-		target: shape,
-		props: () => {
+	return shape.buildScaledAnim(`growFrom(${shape.name})`, opts, {
+		resolveStep: (progress, localStartMs, durMs) => {
+			const fromScale = shape.scale;
+			const toScale = Number.isFinite(fromScale) && Math.abs(fromScale) > 1e-6 ? fromScale : 1;
+			return {
+				fromScale,
+				toScale,
+				onOffset: (hasOffset) => {
+					shape.entranceWindows.push({
+						startMs: localStartMs,
+						endMs: localStartMs + durMs,
+						targetScale: toScale,
+						offsetProgress: hasOffset ? progress : undefined
+					});
+				}
+			};
+		},
+		shapeProps: () => {
 			const src = resolvePoint(origin);
-			const c = shape.center();
-			const localDelta = shape.localPosDelta(c, src);
-			const comp = shape.scalePivotCompensation(0.02);
+			const prevScale = shape.scale;
+			const prevShift: Vec3 = [shape.shiftX, shape.shiftY, shape.shiftZ];
 			const targetScale =
-				Number.isFinite(shape.scale) && Math.abs(shape.scale) > 1e-6 ? shape.scale : 1;
+				Number.isFinite(prevScale) && Math.abs(prevScale) > 1e-6 ? prevScale : 1;
+			shape.scale = 0.02;
+			shape.shiftX = 0;
+			shape.shiftY = 0;
+			shape.shiftZ = 0;
+			let cAtPinch: Vec3;
+			try {
+				cAtPinch = shape.center();
+			} finally {
+				shape.scale = prevScale;
+				shape.shiftX = prevShift[0];
+				shape.shiftY = prevShift[1];
+				shape.shiftZ = prevShift[2];
+			}
+			const localDelta = shape.localPosDelta(cAtPinch, src);
 			return {
 				presence: [0, 1],
 				scale: [0.02, targetScale],
-				shiftX: [localDelta[0] + comp[0], 0],
-				shiftY: [localDelta[1] + comp[1], 0],
-				shiftZ: [localDelta[2] + comp[2], 0]
+				shiftX: [localDelta[0], 0],
+				shiftY: [localDelta[1], 0],
+				shiftZ: [localDelta[2], 0]
 			};
-		},
-		...opts
-	};
+		}
+	});
 }
 
 /**
@@ -629,6 +648,7 @@ export function moveAlong(
 		kind: 'group',
 		label: `moveAlong(${shape.name})`,
 		lagRatio: 0,
+		compileOrder: 1,
 		runTime: opts.runTime,
 		rateFunc: opts.rateFunc,
 		window: opts.window,
@@ -639,7 +659,15 @@ export function moveAlong(
 				label: `moveAlong.anchor(${shape.name})`,
 				target: shape,
 				props: () => {
-					const endPt = pathCurve.pointAt(1);
+					const savedCursor = pathCurve.morphCursor;
+					const endCursor = Math.max(savedCursor, pathCurve.forms.length - 1);
+					let endPt: Vec3;
+					pathCurve.morphCursor = endCursor;
+					try {
+						endPt = pathCurve.pointAt(1);
+					} finally {
+						pathCurve.morphCursor = savedCursor;
+					}
 					const localDelta = shape.localPosDelta(shape.center(), endPt);
 					return {
 						x: [shape.x, shape.x + localDelta[0]],
@@ -652,7 +680,7 @@ export function moveAlong(
 				const endMs = localStartMs + durMs;
 				shape.addUpdater((self, sceneTimeSec) => {
 					const ms = sceneTimeSec * 1000;
-					if (ms < localStartMs - 1e-3 || ms > endMs + 1e-3) return;
+					if (ms < localStartMs - 1e-3 || ms >= endMs - 1e-3) return;
 					self.moveTo(pathCurve.pointAt(progress.value));
 				});
 			})
@@ -732,11 +760,58 @@ function restoreNodeDeferred(
 		lagRatio: 0,
 		...timing,
 		animations: [
-			progressStep(`restore.rot(${shape.name})`, {}, (rotProgress) => {
+			progressStep(`restore.transform(${shape.name})`, {}, (progress) => {
 				const snap = ensureSnap();
-				// Evaluate `snap.pivotAtSave` through existing rotations ONLY (independent of morphed `localPivot` or `scale`)
-				restorePivPrePos = shape.applyExistingRotsToPivot(snap.pivotAtSave);
-				pushRotationTo(shape, snap.quat, rotProgress, restorePivPrePos);
+				const preRotCount = shape.rotSteps.length;
+				const priorOffsets = [...shape.scaleOffsets];
+				if (priorOffsets.length > 0 || lenVec(snap.scaleOffsetAtSave) > 1e-7) {
+					const sumOffsets = (entries: readonly ScalePivotOffset[]): Vec3 => {
+						const piv = shape.localPivot;
+						let ox = 0;
+						let oy = 0;
+						let oz = 0;
+						for (const e of entries) {
+							const u = e.progress.value;
+							if (Math.abs(u) > 1e-9) {
+								if (e.fixedDelta) {
+									const d = e.fixedDelta();
+									ox += d[0] * u;
+									oy += d[1] * u;
+									oz += d[2] * u;
+								} else if (e.rawPivot) {
+									const rp = e.rawPivot();
+									const k = (e.fromScale - e.toScale) * u;
+									ox += (rp[0] - piv[0]) * k;
+									oy += (rp[1] - piv[1]) * k;
+									oz += (rp[2] - piv[2]) * k;
+								}
+							}
+						}
+						return [ox, oy, oz];
+					};
+					shape.scaleOffsets.push({
+						fromScale: 0,
+						toScale: 0,
+						fixedDelta: () => subVec(snap.scaleOffsetAtSave, sumOffsets(priorOffsets)),
+						progress
+					});
+				}
+				const hasExplicitRotAbout =
+					shape.defaultRotAbout() !== undefined ||
+					shape.rotSteps.slice(0, preRotCount).some((s) => s.about !== undefined);
+				restorePivPrePos = shape.applyPrePosForRestore(
+					snap.pivotAtSave,
+					snap.pivotAtSave,
+					snap.scale,
+					snap.scaleOffsetAtSave,
+					preRotCount
+				);
+				pushRotationTo(
+					shape,
+					snap.quat,
+					progress,
+					hasExplicitRotAbout ? restorePivPrePos : undefined
+				);
 			}),
 			{
 				kind: 'tween',
@@ -805,9 +880,9 @@ export function restore(
 export function transformMatching(
 	fromGroup: Group,
 	toGroup: Group,
-	opts: MotionTiming & { arcAngle?: number; keyMap?: Record<string, string> } = {}
+	opts: MotionTiming & MorphTierOptions & { arcAngle?: number; keyMap?: Record<string, string> } = {}
 ): AnimSpec {
-	const { arcAngle, keyMap, ...timing } = opts;
+	const { arcAngle, keyMap, tiers, samplesByTier, ...timing } = opts;
 	const fromLeaves = fromGroup.family().filter((s) => !(s instanceof Group));
 	const toLeaves = toGroup.family().filter((s) => !(s instanceof Group));
 	const toSubgroups = toGroup.family().filter((s): s is Group => s instanceof Group);
@@ -884,7 +959,13 @@ export function transformMatching(
 					`transformMatching.morph(${src.name})`,
 					src,
 					dstMorph,
-					{ arcAngle, rateFunc: opts.rateFunc },
+					{
+						arcAngle,
+						tiers,
+						samplesByTier,
+						defaultMobileStrategy: 'crossfade',
+						rateFunc: opts.rateFunc
+					},
 					captureStartStates
 				),
 				{
@@ -919,12 +1000,11 @@ export function transformMatching(
 					{ window: [0, 0.92], rateFunc: opts.rateFunc },
 					(rotProgress) => {
 						captureStartStates();
-						const pivPrePos = src.transformLocalPrePos(src.localPivot);
 						const parentQuat = src.parent ? src.parent.worldTimelineQuat : undefined;
 						const desiredLocalQuat = parentQuat
 							? mulQuat(conjQuat(parentQuat), dst.worldTimelineQuat)
 							: dst.worldTimelineQuat;
-						pushRotationTo(src, desiredLocalQuat, rotProgress, pivPrePos);
+						pushRotationTo(src, desiredLocalQuat, rotProgress, src.defaultRotAbout());
 					}
 				),
 				progressStep(
@@ -934,11 +1014,24 @@ export function transformMatching(
 						captureStartStates();
 						const startCenter = src.center();
 						const startWorldScale = src.worldScale;
-						// Keep riding `dst` at `u = 1` across the `[0.92, 0.96]` crossfade so zero gap opens
-						const handoffEndMs = localStartMs + Math.round(durMs * (0.96 / 0.92));
+						// Keep riding `dst` at `u = 1` up to the `[0.98, 1.0]` off-stage restore so zero gap opens
+						const handoffEndMs = localStartMs + Math.round(durMs * (0.98 / 0.92));
+						const dstOwner = dst.screenFacingOwner;
+						if (dstOwner) {
+							src.glideAnchorSteps.push({
+								startMs: localStartMs,
+								endMs: handoffEndMs,
+								resolve: (base: Vec3): Vec3 =>
+									lerpVec(
+										base,
+										dst.activeScreenAnchor() ?? dstOwner.worldPosition,
+										glideProgress.value
+									)
+							});
+						}
 						src.addUpdater((self, sceneTimeSec) => {
 							const ms = sceneTimeSec * 1000;
-							if (ms < localStartMs - 1e-3 || ms > handoffEndMs + 1e-3) return;
+							if (ms < localStartMs - 1e-3 || ms >= handoffEndMs - 1e-3) return;
 							const u = glideProgress.value;
 							self.moveTo(lerpVec(startCenter, dst.center(), u));
 							const parentScale = self.parent ? self.parent.worldScale : 1;
@@ -1055,26 +1148,27 @@ export function transformMatching(
 
 /** Brief scale pulse drawing the viewer's eye (`0 -> 1 -> 0` return wave). */
 export function pulse(shape: Shape, scaleFactor = 1.28, opts: MotionTiming = {}): AnimSpec {
-	return {
-		kind: 'tween',
-		label: `pulse(${shape.name})`,
-		target: shape,
-		returnToStart: true,
-		props: () => {
-			const base = Number.isFinite(shape.scale) ? shape.scale : 1;
-			const peak = base * scaleFactor;
-			const comp = shape.scalePivotCompensation(peak);
-			const p: Record<string, any> = { scale: [base, peak] };
-			if (Math.abs(comp[0]) > 1e-7) p.shiftX = [shape.shiftX, shape.shiftX + comp[0]];
-			if (Math.abs(comp[1]) > 1e-7) p.shiftY = [shape.shiftY, shape.shiftY + comp[1]];
-			if (Math.abs(comp[2]) > 1e-7) p.shiftZ = [shape.shiftZ, shape.shiftZ + comp[2]];
-			return p;
-		},
-		runTime: opts.runTime ?? 0.7,
-		rateFunc: opts.rateFunc,
-		delay: opts.delay,
-		window: opts.window
+	const readBaseAndPeak = (): { fromScale: number; toScale: number } => {
+		const fromScale = Number.isFinite(shape.scale) ? shape.scale : 1;
+		return { fromScale, toScale: fromScale * scaleFactor };
 	};
+	return shape.buildScaledAnim(
+		`pulse(${shape.name})`,
+		{
+			runTime: opts.runTime ?? 0.7,
+			rateFunc: opts.rateFunc,
+			delay: opts.delay,
+			window: opts.window
+		},
+		{
+			returnToStart: true,
+			resolveStep: () => readBaseAndPeak(),
+			shapeProps: () => {
+				const { fromScale, toScale } = readBaseAndPeak();
+				return { scale: [fromScale, toScale] };
+			}
+		}
+	);
 }
 
 /** Travels a bright luminous pulse along a `Curve` from `0` to `1`. */
@@ -1152,7 +1246,7 @@ export function wiggle(
 						axis,
 						angleRad,
 						progress,
-						about: shape.stepStartAbout()
+						about: shape.defaultRotAbout()
 					});
 				}
 			),

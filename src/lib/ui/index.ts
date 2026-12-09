@@ -13,6 +13,9 @@ export { default as Scrubber } from './Scrubber.svelte';
 export {
 	MAX_TINKER_CONTROLS,
 	SHELL_LAYOUT,
+	UI_DEFAULTS,
+	collectVisibleMathML,
+	resolveStoryUI,
 	safeInsetsForZone,
 	validateUITinkerControls,
 	type AttachUIConfig,
@@ -21,7 +24,10 @@ export {
 	type BeatZone,
 	type CalloutUIConfig,
 	type DeckLayoutMode,
+	type MathMLCacheState,
 	type MobileCardZone,
+	type ResolvedBeatUIConfig,
+	type ResolvedStoryUIConfig,
 	type StoryUIConfig,
 	type TinkerCardUIConfig,
 	type TinkerPlace

@@ -15,7 +15,7 @@ export type WebGLStageController = {
 };
 
 export function mountSceneWebGL(
-	canvas: HTMLCanvasElement,
+	canvas: NonNullable<THREE.WebGLRendererParameters['canvas']>,
 	getScene: () => Scene,
 	getPalette: () => Palette,
 	options: { pixelRatio?: number; maxPixelRatio?: number } = {}
@@ -32,14 +32,18 @@ export function mountSceneWebGL(
 	const white = new THREE.Color(1, 1, 1);
 	const keyLight = new THREE.DirectionalLight(white, 2.5);
 	keyLight.position.set(-1.4, 1.8, 1.4);
+	keyLight.target.position.set(0, 0, -1);
 	const rimLight = new THREE.DirectionalLight(white.clone(), 0.9);
 	rimLight.position.set(1.6, -1.1, 0.6);
-	camera.add(keyLight, rimLight);
+	rimLight.target.position.set(0, 0, -1);
+	camera.add(keyLight, keyLight.target, rimLight, rimLight.target);
 	world.add(camera, new THREE.AmbientLight(white, 0.88));
 
 	const handles = new Map<Shape, WebGLSyncHandle>();
 	const clipPlanePool = new Map<Shape, THREE.Plane[]>();
 	const EMPTY_PLANES: THREE.Plane[] = [];
+	let lastW = -1;
+	let lastH = -1;
 
 	function renderFrame(): void {
 		const scene = getScene();
@@ -48,7 +52,11 @@ export function mountSceneWebGL(
 		const h = cam.height;
 		if (!w || !h) return;
 
-		renderer.setSize(w, h, false);
+		if (w !== lastW || h !== lastH) {
+			renderer.setSize(w, h, false);
+			lastW = w;
+			lastH = h;
+		}
 		const eye = cam.eyeDistance;
 		camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(h / (2 * cam.pixelsPerUnit * eye)));
 		camera.aspect = w / h;

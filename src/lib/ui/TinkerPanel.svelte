@@ -281,13 +281,13 @@
 	}
 
 	@media (max-width: 919px) {
-		.slider-row,
-		.select-row,
-		.solo-toggle {
+		:global(.deck[data-mode='auto']) .slider-row,
+		:global(.deck[data-mode='auto']) .select-row,
+		:global(.deck[data-mode='auto']) .solo-toggle {
 			grid-column: 1 / -1;
 		}
 
-		.seg-group {
+		:global(.deck[data-mode='auto']) .seg-group {
 			width: 100%;
 		}
 	}

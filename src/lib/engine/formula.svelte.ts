@@ -18,7 +18,12 @@ import {
 	type Vec3
 } from './math.ts';
 import { Curve, triangulateCurvePieces } from './curve.svelte.ts';
-import { parseGlyphPath2D } from './glyph-path.ts';
+import {
+	STAGE_UNITS_PER_EM,
+	parseGlyphPath2D,
+	type CompiledFormulaPart,
+	type CompiledFormulaPayload
+} from './glyph-path.ts';
 import { Param } from './param.svelte.ts';
 import {
 	Group,
@@ -28,23 +33,8 @@ import {
 	type WebGLSyncHandle
 } from './shape.svelte.ts';
 
-/** Fixed typographic height of `1 em` (`1000` Computer Modern units) in stage world units. */
-export const STAGE_UNITS_PER_EM = 0.38;
+export { STAGE_UNITS_PER_EM, type CompiledFormulaPart, type CompiledFormulaPayload };
 const FONT_UNIT_SCALE = STAGE_UNITS_PER_EM / 1000;
-
-export type CompiledFormulaPart = {
-	readonly key: string;
-	/** Compact flat `[x0, y0, x1, y1, ...]` stage coordinates per closed contour. */
-	readonly contours: readonly (readonly number[])[];
-};
-
-export interface CompiledFormulaPayload {
-	readonly __tkFormula: 1;
-	readonly source: string;
-	readonly mml: string;
-	readonly baselineY: number;
-	readonly parts: readonly CompiledFormulaPart[];
-}
 
 export type FormulaStyle = ShapeStyle & {
 	/** Optional initial per-key `ColorRole` map (`{ num: 'accent', den: 'secondary' }`). */
@@ -65,6 +55,10 @@ function stripClassMacros(latex: string): string {
 		let i = idx + '\\class{'.length;
 		let depth = 1;
 		while (i < out.length && depth > 0) {
+			if (out[i] === '\\') {
+				i += 2;
+				continue;
+			}
 			if (out[i] === '{') depth++;
 			else if (out[i] === '}') depth--;
 			i++;
@@ -75,6 +69,10 @@ function stripClassMacros(latex: string): string {
 		const bodyStart = i;
 		depth = 1;
 		while (i < out.length && depth > 0) {
+			if (out[i] === '\\') {
+				i += 2;
+				continue;
+			}
 			if (out[i] === '{') depth++;
 			else if (out[i] === '}') depth--;
 			i++;

@@ -1,11 +1,13 @@
 /**
- * Compile-time signal batching for `Scene` authoring & timeline assembly.
+ * Signal batching & state-revision tracking for `Scene` compilation and `Scene.seek(ms)`.
  *
- * During `scene.add()`, `scene.beat()`, `scene.play()`, and `scene.build()`, timeline
- * compilation probes dozens of intermediate keyframes across hundreds of shapes/glyphs
- * before any component has subscribed. Buffering writes in `#raw` during compilation
- * and committing once in `flushCompileBatch()` avoids thousands of Svelte 5 dev-mode
- * `new Error().stack` allocations inside component setup effects.
+ * - During `scene.add()`, `scene.beat()`, `scene.play()`, and `scene.build()`, timeline
+ *   compilation probes dozens of intermediate keyframes across hundreds of shapes/glyphs
+ *   before any component has subscribed.
+ * - During `scene.seek(ms)`, backward seeks and `onIdle` resets call `timeline.reset()`
+ *   followed by `timeline.seek(ms)`. Buffering intermediate writes in `#raw` and committing
+ *   each touched `SignalCell` at most once in `flushCompileBatch()` prevents redundant `0 -> v`
+ *   reactive churn while keeping direct JS reads exact at all times.
  */
 
 let compileDepth = 0;

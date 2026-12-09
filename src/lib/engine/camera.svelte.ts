@@ -181,6 +181,21 @@ export class Camera {
 		};
 	}
 
+	/** Validates that `targets` is a `Bounds3D` box or contains at least one geometric leaf `Shape`. */
+	validateTargets(targets: Shape | readonly Shape[] | Bounds3D): void {
+		if ('min' in (targets as object)) return;
+		const list = Array.isArray(targets) ? targets : [targets as Shape];
+		if (list.length === 0) {
+			throw new Error('frameCamera() requires at least one target Shape or a Bounds3D box.');
+		}
+		const hasLeafGeometry = (list as readonly Shape[]).some((t) =>
+			t.family().some((n: Shape) => n.kind !== 'group')
+		);
+		if (!hasLeafGeometry) {
+			throw new Error('frameCamera() target has no geometry (empty Group).');
+		}
+	}
+
 	/**
 	 * Computes a `CameraPose` that centers and fits `targets` inside the perspective frustum (#27).
 	 */
@@ -188,16 +203,13 @@ export class Camera {
 		targets: Shape | readonly Shape[] | Bounds3D,
 		options: { padding?: number; yaw?: number; pitch?: number } = {}
 	): CameraPose {
+		this.validateTargets(targets);
 		let box: Bounds3D;
 		if ('min' in targets) {
 			box = targets;
-		} else if (Array.isArray(targets)) {
-			if (targets.length === 0) {
-				throw new Error('frameCamera() requires at least one target Shape or a Bounds3D box.');
-			}
-			box = mergeBounds(targets.map((t) => t.bounds()));
 		} else {
-			box = (targets as Shape).bounds();
+			const list = Array.isArray(targets) ? targets : [targets as Shape];
+			box = mergeBounds(list.map((t) => t.bounds()));
 		}
 
 		const yaw = options.yaw ?? this.yaw;

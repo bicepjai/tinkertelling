@@ -16,9 +16,11 @@ import {
 	crossVec,
 	distVec,
 	dotVec,
+	lerp,
 	lerpVec,
 	lerpVecArc,
 	matchPathSetsWithClosed,
+	newellNormal,
 	normVec,
 	normalizePathSet,
 	pointAlongPieces,
@@ -33,8 +35,13 @@ import {
 } from './math.ts';
 import {
 	Shape,
+	arePointCloudsCongruent,
+	crossfadeOpacityMultiplier,
+	resolveMorphStrategy,
 	type MorphStepOptions,
+	type MorphTierStrategy,
 	type MorphableShape,
+	type RenderTier,
 	type ShapeStyle,
 	type WebGLFrameContext,
 	type WebGLSyncHandle
@@ -59,7 +66,61 @@ export type CurveStyle = ShapeStyle & {
 export type MorphStepMeta = {
 	arcAngle: number;
 	arcAxis: Vec3;
+	defaultMobileStrategy?: MorphTierStrategy;
+	tiers?: Partial<Record<RenderTier, MorphTierStrategy>>;
+	samplesByTier?: Partial<Record<RenderTier, number>>;
 };
+
+type RawFormMetaEntry = {
+	rawRef: unknown;
+	hash: number;
+	set: PathSet;
+	closedFlags: boolean[];
+	center: Vec3;
+	span: number;
+};
+
+type SingleFormCacheEntry = RawFormMetaEntry & {
+	samples: number;
+	pieces: Vec3[][];
+	trisFlat?: Vec3[];
+};
+
+function isRigidlyCongruentMeta(a: RawFormMetaEntry, b: RawFormMetaEntry): boolean {
+	if (a.set.length !== b.set.length) return false;
+	for (let p = 0; p < a.set.length; p++) {
+		if (a.closedFlags[p] !== b.closedFlags[p]) return false;
+		if (a.set[p].points.length !== b.set[p].points.length) return false;
+	}
+	return arePointCloudsCongruent(
+		a.set.flatMap((p) => p.points),
+		a.center,
+		a.span,
+		b.set.flatMap((p) => p.points),
+		b.center,
+		b.span
+	);
+}
+
+function transformRigidPoints(
+	pts: readonly Vec3[],
+	fromCenter: Vec3,
+	toCenter: Vec3,
+	scaleFactor: number
+): Vec3[] {
+	const [cx0, cy0, cz0] = fromCenter;
+	const [cx1, cy1, cz1] = toCenter;
+	const out = new Array<Vec3>(pts.length);
+	for (let i = 0; i < pts.length; i++) {
+		const p = pts[i];
+		out[i] = [
+			cx1 + (p[0] - cx0) * scaleFactor,
+			cy1 + (p[1] - cy0) * scaleFactor,
+			cz1 + (p[2] - cz0) * scaleFactor
+		];
+	}
+	return out;
+}
 
 const HASH_F32_BUF = new ArrayBuffer(4);
 const HASH_F32_VIEW = new DataView(HASH_F32_BUF);
@@ -127,23 +188,17 @@ function extractUniqueLoop(pts: readonly Vec3[]): { unique3D: Vec3[]; normal: Ve
 	}
 	if (unique3D.length < 3) return null;
 
-	let nx = 0,
-		ny = 0,
-		nz = 0,
-		cx = 0,
+	let cx = 0,
 		cy = 0,
 		cz = 0;
 	const n = unique3D.length;
 	for (let i = 0; i < n; i++) {
 		const a = unique3D[i];
-		const b = unique3D[(i + 1) % n];
-		nx += (a[1] - b[1]) * (a[2] + b[2]);
-		ny += (a[2] - b[2]) * (a[0] + b[0]);
-		nz += (a[0] - b[0]) * (a[1] + b[1]);
 		cx += a[0];
 		cy += a[1];
 		cz += a[2];
 	}
+	const [nx, ny, nz] = newellNormal(unique3D);
 	const nLen = Math.hypot(nx, ny, nz);
 	if (nLen < 1e-8) return null;
 	return {
@@ -318,24 +373,28 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 	readonly formScreenAnchors: ((() => Vec3) | undefined)[] = [];
 	readonly morphMeta: MorphStepMeta[] = [];
 
-	#singleCaches: (
-		| {
-				rawRef: unknown;
-				hash: number;
-				pieces: Vec3[][];
-				closedFlags: boolean[];
-				center?: Vec3;
-				trisFlat?: Vec3[];
-		  }
-		| undefined
-	)[] = [];
+	#metaCaches: (RawFormMetaEntry | undefined)[] = [];
+	#singleCaches: (SingleFormCacheEntry | undefined)[] = [];
+	#passMeta: Map<number, RawFormMetaEntry> | null = null;
+	#passEntries: Map<number, SingleFormCacheEntry> | null = null;
 	#pairCache: {
 		step: number;
 		hashA: number;
 		hashB: number;
-		aligned: [Vec3[][], Vec3[][], boolean[]];
+		samples: number;
+		preserveCorners: boolean;
+		congruent: boolean;
+		aligned?: [Vec3[][], Vec3[][], boolean[]];
 	} | null = null;
 	#computingRaw = false;
+
+	override onParentChanged(): void {
+		this.#metaCaches = [];
+		this.#singleCaches = [];
+		this.#passMeta = null;
+		this.#passEntries = null;
+		this.#pairCache = null;
+	}
 
 	constructor(generator: () => PathInput, style: CurveStyle = {}) {
 		super(style);
@@ -390,11 +449,22 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 		return lerpVec(a, b, frac);
 	}
 
+	#inverseWorldSubpaths(worldPieces: readonly PathPiece[]): PathPiece[] {
+		const counts = worldPieces.map((p) => p.points.length);
+		const flatLocal = this.inverseWorldPoints(worldPieces.flatMap((p) => p.points));
+		let offset = 0;
+		return worldPieces.map(({ closed }, idx) => {
+			const len = counts[idx];
+			const slice = flatLocal.slice(offset, offset + len);
+			offset += len;
+			return { points: slice, closed };
+		});
+	}
+
 	pushMorphForm(nextFn: () => PathInput, opts: MorphStepOptions = {}): number {
 		// If `morphCursor` was restored to an earlier form, append a live-evaluated bridge at `bridgeCursor`
 		// so `morphCursor: [fromIdx, fromIdx + 1]` never sweeps through intermediate historical forms.
 		if (Math.abs(this.morphCursor - (this.forms.length - 1)) > 1e-4) {
-			if (!this.pivotSpec) this.setPivot([...this.localPivot]);
 			const last = this.forms.length - 1;
 			const bridgeCursor = clamp(this.morphCursor, 0, last);
 			const bK = Math.min(last, Math.floor(bridgeCursor));
@@ -414,10 +484,7 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 			this.morphMeta[last] = { arcAngle: 0, arcAxis: OUT };
 			this.forms.push(() =>
 				this.withoutChainWarp(() =>
-					this.piecesWithClosedAtCursor(bridgeCursor).map(({ points, closed }) => ({
-						points: points.map((p) => this.inverseTransformPoint(p)),
-						closed
-					}))
+					this.#inverseWorldSubpaths(this.piecesWithClosedAtCursor(bridgeCursor))
 				)
 			);
 			this.formImmutable.push(false);
@@ -426,7 +493,10 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 		const fromIdx = this.forms.length - 1;
 		this.morphMeta[fromIdx] = {
 			arcAngle: opts.arcAngle ?? 0,
-			arcAxis: opts.arcAxis ?? OUT
+			arcAxis: opts.arcAxis ?? OUT,
+			defaultMobileStrategy: opts.defaultMobileStrategy,
+			tiers: opts.tiers,
+			samplesByTier: opts.samplesByTier
 		};
 		this.forms.push(nextFn);
 		this.formImmutable.push(opts.immutable ?? false);
@@ -435,16 +505,12 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 	}
 
 	pushMorphToShape(dst: Curve, opts: MorphStepOptions = {}): number {
-		if (!this.pivotSpec) this.setPivot([...this.localPivot]);
 		const targetCursor = dst.morphCursor;
 		const dstOwner = dst.screenFacingOwner;
 		return this.pushMorphForm(
 			() =>
 				this.withoutSharedWarp(dst, true, () =>
-					dst.piecesWithClosedAtCursor(targetCursor).map(({ points, closed }) => ({
-						points: points.map((p) => this.inverseTransformPoint(p)),
-						closed
-					}))
+					this.#inverseWorldSubpaths(dst.piecesWithClosedAtCursor(targetCursor))
 				),
 			{
 				...opts,
@@ -463,6 +529,189 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 		};
 	}
 
+	#withEvalPass<T>(fn: () => T): T {
+		if (this.#passEntries) return fn();
+		this.#passMeta = new Map();
+		this.#passEntries = new Map();
+		try {
+			return fn();
+		} finally {
+			this.#passMeta = null;
+			this.#passEntries = null;
+		}
+	}
+
+	/** Single authoritative sample-count rule across rest forms, crossfades, and contour morphs. */
+	#resolveTierSamples(stepIdx?: number): number {
+		const tier = this.effectiveRenderTier;
+		const override = stepIdx !== undefined ? this.morphMeta[stepIdx]?.samplesByTier?.[tier] : undefined;
+		if (override !== undefined) return Math.max(2, Math.round(override));
+		if (tier === 'video') return Math.max(this.samples, 128);
+		if (tier === 'mobile') return Math.min(this.samples, 48);
+		return this.samples;
+	}
+
+	#ensureFormMeta(k: number): RawFormMetaEntry {
+		const inPass = this.#passMeta?.get(k);
+		if (inPass) return inPass;
+		const rawInput = this.forms[k]();
+		const existing = this.#metaCaches[k];
+		if (this.formImmutable[k] && existing && existing.rawRef === rawInput) {
+			this.#passMeta?.set(k, existing);
+			return existing;
+		}
+		const set = normalizePathSet(rawInput, this.defaultClosed);
+		const h = hashPathSet(set);
+		if (existing && existing.hash === h) {
+			existing.rawRef = rawInput;
+			this.#passMeta?.set(k, existing);
+			return existing;
+		}
+		const closedFlags = set.map((piece) => piece.closed);
+		const rawFlat = set.flatMap((piece) => piece.points);
+		const box = rawFlat.length > 0 ? boundsFromPoints(rawFlat) : null;
+		const meta: RawFormMetaEntry = {
+			rawRef: rawInput,
+			hash: h,
+			set,
+			closedFlags,
+			center: box ? box.center : [0, 0, 0],
+			span: box ? Math.max(box.width, box.height, box.depth) : 0
+		};
+		this.#metaCaches[k] = meta;
+		this.#passMeta?.set(k, meta);
+		return meta;
+	}
+
+	#ensureFormEntry(k: number, targetSamples = this.#resolveTierSamples()): SingleFormCacheEntry {
+		const inPass = this.#passEntries?.get(k);
+		if (inPass && (this.exactVertices || inPass.samples === targetSamples)) return inPass;
+		const meta = this.#ensureFormMeta(k);
+		const existing = this.#singleCaches[k];
+		if (
+			existing &&
+			existing.hash === meta.hash &&
+			(this.exactVertices || existing.samples === targetSamples)
+		) {
+			existing.rawRef = meta.rawRef;
+			this.#passEntries?.set(k, existing);
+			return existing;
+		}
+		const rawPieces = this.exactVertices
+			? meta.set.map((piece) => piece.points.map((pt): Vec3 => [pt[0], pt[1], pt[2]]))
+			: meta.set.map((piece) => resamplePiece(piece, targetSamples));
+		const flat = rawPieces.flat();
+		const box = flat.length > 0 ? boundsFromPoints(flat) : null;
+		const entry: SingleFormCacheEntry = {
+			...meta,
+			samples: targetSamples,
+			pieces: rawPieces,
+			center: box ? box.center : meta.center,
+			span: box ? Math.max(box.width, box.height, box.depth) : meta.span
+		};
+		this.#singleCaches[k] = entry;
+		this.#passEntries?.set(k, entry);
+		return entry;
+	}
+
+	#ensureEntryTris(entry: SingleFormCacheEntry): Vec3[] {
+		if (!entry.trisFlat) {
+			const closedOnly = entry.pieces.filter(
+				(_, idx) => entry.closedFlags[idx] ?? this.defaultClosed
+			);
+			entry.trisFlat = triangulateCurvePieces(closedOnly).flat();
+		}
+		return entry.trisFlat;
+	}
+
+	#resolveStepStrategy(k: number): MorphTierStrategy {
+		return resolveMorphStrategy(this.morphMeta[k], this.effectiveRenderTier);
+	}
+
+	#resolveStepSamples(k: number, maxVerts: number): { samples: number; preserveCorners: boolean } {
+		const samples = this.#resolveTierSamples(k);
+		const preserveCorners =
+			this.effectiveRenderTier === 'video'
+				? this.exactVertices
+				: this.exactVertices && maxVerts <= samples;
+		return { samples, preserveCorners };
+	}
+
+	#isPairCongruent(k: number, metaA: RawFormMetaEntry, metaB: RawFormMetaEntry): boolean {
+		if (
+			this.#pairCache &&
+			this.#pairCache.step === k &&
+			this.#pairCache.hashA === metaA.hash &&
+			this.#pairCache.hashB === metaB.hash
+		) {
+			return this.#pairCache.congruent;
+		}
+		const congruent = isRigidlyCongruentMeta(metaA, metaB);
+		this.#pairCache = {
+			step: k,
+			hashA: metaA.hash,
+			hashB: metaB.hash,
+			samples: 0,
+			preserveCorners: false,
+			congruent
+		};
+		return congruent;
+	}
+
+	/** Mid-transition crossfade dip (`1 -> 0 -> 1`) when active `RenderTier` uses `'crossfade'` on non-congruent shapes. */
+	morphOpacityMultiplier(explicitCursor?: number): number {
+		const last = this.forms.length - 1;
+		if (last <= 0) return 1;
+		const c = clamp(explicitCursor ?? this.morphCursor, 0, last);
+		const k = Math.min(last, Math.floor(c));
+		const frac = c - k;
+		if (frac < 1e-5 || k >= last) return 1;
+		if (this.#resolveStepStrategy(k) !== 'crossfade') return 1;
+		const metaA = this.#ensureFormMeta(k);
+		const metaB = this.#ensureFormMeta(k + 1);
+		if (this.#isPairCongruent(k, metaA, metaB)) return 1;
+		return crossfadeOpacityMultiplier(frac);
+	}
+
+	override get effectiveOpacity(): number {
+		return super.effectiveOpacity * this.morphOpacityMultiplier();
+	}
+
+	#resolveRigidGlide(
+		k: number,
+		frac: number
+	): { activeEntry: SingleFormCacheEntry; glideCenter: Vec3; activeScale: number } | null {
+		const meta = this.morphMeta[k] ?? { arcAngle: 0, arcAxis: OUT };
+		const metaA = this.#ensureFormMeta(k);
+		const metaB = this.#ensureFormMeta(k + 1);
+		const congruent = this.#isPairCongruent(k, metaA, metaB);
+		const stepSamples = this.#resolveTierSamples(k);
+		if (congruent && Math.abs(meta.arcAngle) <= 1e-6) {
+			const entryA = this.#ensureFormEntry(k, stepSamples);
+			const scaleAB = metaA.span > 1e-6 ? metaB.span / metaA.span : 1;
+			return {
+				activeEntry: entryA,
+				glideCenter: lerpVec(entryA.center, metaB.center, frac),
+				activeScale: lerp(1, scaleAB, frac)
+			};
+		}
+		if (this.#resolveStepStrategy(k) === 'crossfade') {
+			const glideCenter = lerpVecArc(
+				metaA.center,
+				metaB.center,
+				frac,
+				meta.arcAngle,
+				meta.arcAxis
+			);
+			const curSpan = lerp(metaA.span, metaB.span, frac);
+			const activeIdx = frac < 0.5 ? k : k + 1;
+			const activeEntry = this.#ensureFormEntry(activeIdx, stepSamples);
+			const activeScale = activeEntry.span > 1e-6 ? curSpan / activeEntry.span : 1;
+			return { activeEntry, glideCenter, activeScale };
+		}
+		return null;
+	}
+
 	/** Cached resampled/morphed sub-paths + per-piece `closed` flags in local coordinates. */
 	#rawPiecesWithClosed(explicitCursor?: number): { pieces: Vec3[][]; closedFlags: boolean[] } {
 		this.#computingRaw = true;
@@ -473,59 +722,74 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 			const frac = c - k;
 
 			if (frac < 1e-5 || k >= last) {
-				const rawInput = this.forms[k]();
-				const existing = this.#singleCaches[k];
-				if (this.formImmutable[k] && existing && existing.rawRef === rawInput) {
-					return {
-						pieces: existing.pieces,
-						closedFlags: existing.closedFlags
-					};
-				}
-				const set = normalizePathSet(rawInput, this.defaultClosed);
-				const h = hashPathSet(set);
-				if (existing && existing.hash === h) {
-					existing.rawRef = rawInput;
-					return {
-						pieces: existing.pieces,
-						closedFlags: existing.closedFlags
-					};
-				}
-				const rawPieces = this.exactVertices
-					? set.map((piece) => piece.points.map((pt): Vec3 => [pt[0], pt[1], pt[2]]))
-					: set.map((piece) => resamplePiece(piece, this.samples));
-				const closedFlags = set.map((piece) => piece.closed);
-				const flat = rawPieces.flat();
-				const center: Vec3 = flat.length > 0 ? boundsFromPoints(flat).center : [0, 0, 0];
-				this.#singleCaches[k] = {
-					rawRef: rawInput,
-					hash: h,
-					pieces: rawPieces,
-					closedFlags,
-					center
+				const stepSamples = this.#resolveTierSamples(k > 0 ? k - 1 : 0);
+				const entry = this.#ensureFormEntry(k, stepSamples);
+				return {
+					pieces: entry.pieces,
+					closedFlags: entry.closedFlags
 				};
-				return { pieces: rawPieces, closedFlags };
 			}
 
-			const setA = normalizePathSet(this.forms[k](), this.defaultClosed);
-			const setB = normalizePathSet(this.forms[k + 1](), this.defaultClosed);
-			const hA = hashPathSet(setA);
-			const hB = hashPathSet(setB);
+			const rigid = this.#resolveRigidGlide(k, frac);
+			if (rigid) {
+				return {
+					pieces: rigid.activeEntry.pieces.map((pts) =>
+						transformRigidPoints(
+							pts,
+							rigid.activeEntry.center,
+							rigid.glideCenter,
+							rigid.activeScale
+						)
+					),
+					closedFlags: rigid.activeEntry.closedFlags
+				};
+			}
+
+			const stepSamples = this.#resolveTierSamples(k);
+			const entryA = this.#ensureFormEntry(k, stepSamples);
+			const entryB = this.#ensureFormEntry(k + 1, stepSamples);
+			const meta = this.morphMeta[k] ?? { arcAngle: 0, arcAxis: OUT };
+			const congruent = this.#isPairCongruent(k, entryA, entryB);
+
+			const setA: PathSet = entryA.pieces.map((points, idx) => ({
+				points,
+				closed: entryA.closedFlags[idx] ?? this.defaultClosed
+			}));
+			const setB: PathSet = entryB.pieces.map((points, idx) => ({
+				points,
+				closed: entryB.closedFlags[idx] ?? this.defaultClosed
+			}));
+			let maxVerts = 0;
+			for (const p of setA) maxVerts = Math.max(maxVerts, p.points.length);
+			for (const p of setB) maxVerts = Math.max(maxVerts, p.points.length);
+			const { samples: tierSamples, preserveCorners } = this.#resolveStepSamples(k, maxVerts);
+
 			let alignedA: Vec3[][];
 			let alignedB: Vec3[][];
 			let closedFlags: boolean[];
 			if (
 				this.#pairCache &&
 				this.#pairCache.step === k &&
-				this.#pairCache.hashA === hA &&
-				this.#pairCache.hashB === hB
+				this.#pairCache.hashA === entryA.hash &&
+				this.#pairCache.hashB === entryB.hash &&
+				this.#pairCache.aligned &&
+				this.#pairCache.samples === tierSamples &&
+				this.#pairCache.preserveCorners === preserveCorners
 			) {
 				[alignedA, alignedB, closedFlags] = this.#pairCache.aligned;
 			} else {
-				const aligned = matchPathSetsWithClosed(setA, setB, this.samples);
-				this.#pairCache = { step: k, hashA: hA, hashB: hB, aligned };
+				const aligned = matchPathSetsWithClosed(setA, setB, tierSamples, preserveCorners);
+				this.#pairCache = {
+					step: k,
+					hashA: entryA.hash,
+					hashB: entryB.hash,
+					samples: tierSamples,
+					preserveCorners,
+					congruent,
+					aligned
+				};
 				[alignedA, alignedB, closedFlags] = aligned;
 			}
-			const meta = this.morphMeta[k] ?? { arcAngle: 0, arcAxis: OUT };
 			const pieces = alignedA.map((ptsA, pIdx) => {
 				const ptsB = alignedB[pIdx] ?? ptsA;
 				return ptsA.map((a, i) => lerpVecArc(a, ptsB[i] ?? a, frac, meta.arcAngle, meta.arcAxis));
@@ -540,7 +804,7 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 		return this.#rawPiecesWithClosed(explicitCursor).pieces;
 	}
 
-	protected override rawLocalPivot(): Vec3 {
+	#liveRawCenter(): Vec3 {
 		if (this.#computingRaw) {
 			const basePts = normalizePathSet(this.forms[0](), this.defaultClosed).flatMap(
 				(p) => p.points
@@ -549,6 +813,10 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 		}
 		const flat = this.#rawPiecesLocal().flat();
 		return flat.length > 0 ? boundsFromPoints(flat).center : [0, 0, 0];
+	}
+
+	protected override rawLocalPivot(): Vec3 {
+		return this.#liveRawCenter();
 	}
 
 	/**
@@ -658,8 +926,9 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 		};
 
 		return {
-			sync: (ctx: WebGLFrameContext) => {
-				const opacity = this.effectiveOpacity;
+			sync: (ctx: WebGLFrameContext) =>
+				this.#withEvalPass(() => {
+					const opacity = this.effectiveOpacity;
 				if (opacity < 0.01) {
 					if (line) {
 						line.visible = false;
@@ -677,35 +946,44 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 				const sfOrderBase = this.overlayRenderOrder();
 				const isOverlay = sfOrderBase !== null;
 
-				// Fast path: static/integer-cursor unwarped full fill reuses cached local triangulation!
+				// Fast path: static/integer-cursor, congruent affine glide, or `'crossfade'` tier reuses cached local triangulation!
 				const lastForm = this.forms.length - 1;
 				const clampedCursor = clamp(this.morphCursor, 0, lastForm);
 				const kStep = Math.min(lastForm, Math.floor(clampedCursor));
 				const cursorFrac = clampedCursor - kStep;
-				const canUseCachedFill =
+				const fullUnwarpedFill =
 					wantsFill &&
-					(cursorFrac < 1e-5 || kStep >= lastForm) &&
 					this.drawStart <= 1e-4 &&
 					this.drawEnd >= 0.9999 &&
 					!this.#hasAnyWarp();
 
 				let cachedWorldFillPts: Vec3[] | null = null;
-				if (canUseCachedFill) {
-					const { pieces: rawPieces, closedFlags: rawClosed } =
-						this.#rawPiecesWithClosed(clampedCursor);
-					const cacheEntry = this.#singleCaches[kStep];
-					if (cacheEntry && !cacheEntry.trisFlat) {
-						const closedOnly = rawPieces.filter(
-							(_, idx) => rawClosed[idx] ?? this.defaultClosed
-						);
-						cacheEntry.trisFlat = triangulateCurvePieces(closedOnly).flat();
-					}
-					const localTris = cacheEntry?.trisFlat ?? [];
-					if (localTris.length >= 3) {
-						const piv: Vec3 = this.pivotSpec ?? cacheEntry?.center ?? [0, 0, 0];
-						cachedWorldFillPts = this.transformBatch(localTris, piv);
+				if (fullUnwarpedFill) {
+					if (cursorFrac < 1e-5 || kStep >= lastForm) {
+						const stepSamples = this.#resolveTierSamples(kStep > 0 ? kStep - 1 : 0);
+						const cacheEntry = this.#ensureFormEntry(kStep, stepSamples);
+						const localTris = this.#ensureEntryTris(cacheEntry);
+						if (localTris.length >= 3) {
+							const piv: Vec3 = this.pivotSpec ?? cacheEntry.center;
+							cachedWorldFillPts = this.transformBatch(localTris, piv);
+						} else {
+							cachedWorldFillPts = [];
+						}
 					} else {
-						cachedWorldFillPts = [];
+						const rigid = this.#resolveRigidGlide(kStep, cursorFrac);
+						if (rigid) {
+							const localTris = this.#ensureEntryTris(rigid.activeEntry);
+							const movedTris = transformRigidPoints(
+								localTris,
+								rigid.activeEntry.center,
+								rigid.glideCenter,
+								rigid.activeScale
+							);
+							cachedWorldFillPts =
+								movedTris.length >= 3
+									? this.transformBatch(movedTris, this.pivotSpec ?? rigid.glideCenter)
+									: [];
+						}
 					}
 				}
 
@@ -914,7 +1192,7 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 				} else if (flash) {
 					flash.visible = false;
 				}
-			},
+				}),
 			dispose: disposeCurrent
 		};
 	}

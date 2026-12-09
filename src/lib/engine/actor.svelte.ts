@@ -57,6 +57,9 @@ export class Actor extends Group {
 
 	/** Registers a named child part on this `Actor` and attaches it to `parent ?? this`. */
 	addPart<T extends Shape>(key: string, shape: T, parent: Group = this): T {
+		if (this.#parts.has(key)) {
+			throw new Error(`Duplicate part or joint name "${key}" on Actor "${this.name}".`);
+		}
 		this.#parts.set(key, shape);
 		parent.add(shape);
 		return shape;
@@ -88,6 +91,9 @@ export class Actor extends Group {
 		const children = (hasOpts ? items.slice(0, -1) : items) as Shape[];
 		const host = opts.parent ?? this;
 
+		if (this.#parts.has(name) || this.#joints.has(name)) {
+			throw new Error(`Duplicate part or joint name "${name}" on Actor "${this.name}".`);
+		}
 		const g = new Group(...children, {
 			name: `${this.name}:${name}`,
 			key: name,
@@ -143,7 +149,7 @@ export class Actor extends Group {
 		});
 
 		const sharedPts = parsedEntries
-			.filter((e) => e.spec.size === undefined && e.spec.center === undefined)
+			.filter((e) => e.spec.size === undefined)
 			.flatMap((e) => e.rawPieces.flatMap((p) => p.points));
 		const sharedBox =
 			sharedPts.length > 0 ? boundsFromPoints(sharedPts) : boundsFromPoints([ORIGIN]);
@@ -158,13 +164,24 @@ export class Actor extends Group {
 		for (const { key, spec, rawPieces } of parsedEntries) {
 			const { d, size, center, ...style } = spec;
 			let pts: PathPiece[];
-			if (size !== undefined || center !== undefined) {
+			if (size !== undefined) {
 				pts = svgPathPoints(d, {
-					size: size ?? actorSize,
+					size,
 					center: center ?? actorCenter,
 					flipY,
 					curveSamples
 				});
+			} else if (center !== undefined) {
+				const partPts = rawPieces.flatMap((p) => p.points);
+				const partBox = partPts.length > 0 ? boundsFromPoints(partPts) : sharedBox;
+				pts = rawPieces.map(({ points, closed }) => ({
+					closed,
+					points: points.map((p): Vec3 => [
+						center[0] + (p[0] - partBox.center[0]) * sharedScale,
+						center[1] + (p[1] - partBox.center[1]) * sharedScale,
+						center[2] + (p[2] - partBox.center[2]) * sharedScale
+					])
+				}));
 			} else {
 				pts = rawPieces.map(({ points, closed }) => ({
 					closed,

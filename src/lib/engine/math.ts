@@ -469,7 +469,7 @@ export function resamplePiece(piece: PathPiece, rawSamples = DEFAULT_SAMPLES): V
 	return out;
 }
 
-function newellNormal(pts: readonly Vec3[]): Vec3 {
+export function newellNormal(pts: readonly Vec3[]): Vec3 {
 	let nx = 0,
 		ny = 0,
 		nz = 0;
@@ -482,6 +482,61 @@ function newellNormal(pts: readonly Vec3[]): Vec3 {
 		nz += (p[0] - q[0]) * (p[1] + q[1]);
 	}
 	return [nx, ny, nz];
+}
+
+/**
+ * Subdivides straight edges of `piece` to reach `targetCount` vertices while preserving every
+ * original corner vertex verbatim (zero corner-cutting pop when morphing `exact: true` glyphs).
+ */
+export function subdividePieceExact(piece: PathPiece, rawTargetCount: number): Vec3[] {
+	const targetCount = Math.max(2, Math.round(rawTargetCount));
+	const src = piece.points;
+	if (src.length === 0) return [];
+	if (src.length === 1) {
+		return Array.from({ length: targetCount }, () => [...src[0]] as Vec3);
+	}
+	const ring: Vec3[] = piece.closed && distVec(src[0], src[src.length - 1]) > 1e-6
+		? [...src, [...src[0]] as Vec3]
+		: [...src];
+	if (ring.length >= targetCount) {
+		return ring.length === targetCount ? ring.map((p) => [...p] as Vec3) : resamplePiece(piece, targetCount);
+	}
+	const segCount = ring.length - 1;
+	const extra = targetCount - ring.length;
+	const segLens = new Array<number>(segCount);
+	let totalLen = 0;
+	for (let i = 0; i < segCount; i++) {
+		const l = distVec(ring[i], ring[i + 1]);
+		segLens[i] = l;
+		totalLen += l;
+	}
+	const counts = new Array<number>(segCount).fill(0);
+	const remainders: { idx: number; rem: number }[] = [];
+	let assigned = 0;
+	for (let i = 0; i < segCount; i++) {
+		const exact = totalLen > 1e-9 ? (segLens[i] / totalLen) * extra : extra / segCount;
+		const fl = Math.floor(exact);
+		counts[i] = fl;
+		assigned += fl;
+		remainders.push({ idx: i, rem: exact - fl });
+	}
+	remainders.sort((a, b) => b.rem - a.rem);
+	for (let r = 0; r < extra - assigned; r++) {
+		counts[remainders[r].idx]++;
+	}
+	const out: Vec3[] = [];
+	for (let i = 0; i < segCount; i++) {
+		const a = ring[i];
+		const b = ring[i + 1];
+		const steps = counts[i] + 1;
+		out.push([a[0], a[1], a[2]]);
+		for (let s = 1; s < steps; s++) {
+			out.push(lerpVec(a, b, s / steps));
+		}
+	}
+	const last = ring[ring.length - 1];
+	out.push(piece.closed ? ([out[0][0], out[0][1], out[0][2]] as Vec3) : ([last[0], last[1], last[2]] as Vec3));
+	return out;
 }
 
 /** Matches winding orientation and start-point phase of `toLoop` against `fromLoop`. */
@@ -540,13 +595,16 @@ function pieceCentroid(piece: PathPiece): Vec3 {
 export function matchPathSetsWithClosed(
 	fromInput: PathInput,
 	toInput: PathInput,
-	samples = DEFAULT_SAMPLES
+	samples = DEFAULT_SAMPLES,
+	preserveCorners = false
 ): [Vec3[][], Vec3[][], boolean[]] {
 	const fromSet = normalizePathSet(fromInput);
 	const toSet = normalizePathSet(toInput);
+	const sampleOne = (piece: PathPiece, n: number) =>
+		preserveCorners ? subdividePieceExact(piece, n) : resamplePiece(piece, n);
 	if (fromSet.length === 0 && toSet.length === 0) return [[], [], []];
 	if (fromSet.length === 0) {
-		const b = toSet.map((p) => resamplePiece(p, samples));
+		const b = toSet.map((p) => sampleOne(p, Math.max(samples, p.points.length + 1)));
 		const a = b.map((pts) => {
 			const c = boundsFromPoints(pts).center;
 			return pts.map(() => [...c] as Vec3);
@@ -554,7 +612,7 @@ export function matchPathSetsWithClosed(
 		return [a, b, toSet.map((p) => p.closed)];
 	}
 	if (toSet.length === 0) {
-		const a = fromSet.map((p) => resamplePiece(p, samples));
+		const a = fromSet.map((p) => sampleOne(p, Math.max(samples, p.points.length + 1)));
 		const b = a.map((pts) => {
 			const c = boundsFromPoints(pts).center;
 			return pts.map(() => [...c] as Vec3);
@@ -601,8 +659,11 @@ export function matchPathSetsWithClosed(
 
 		const pieceA = fromSet[idxA];
 		const pieceB = toSet[idxB];
-		const ptsA = resamplePiece(pieceA, samples);
-		let ptsB = resamplePiece(pieceB, samples);
+		const pairCount = preserveCorners
+			? Math.max(samples, pieceA.points.length + 1, pieceB.points.length + 1)
+			: samples;
+		const ptsA = sampleOne(pieceA, pairCount);
+		let ptsB = sampleOne(pieceB, pairCount);
 
 		if (pieceA.closed && pieceB.closed) {
 			ptsB = alignClosedLoop(ptsA, ptsB);

@@ -7,7 +7,7 @@
 	 */
 	import type { Scene } from '$lib/engine';
 	import type { TinkerControl } from '$lib/story';
-	import type { MobileCardZone, TinkerPlace } from './deck-context.ts';
+	import { UI_DEFAULTS, type MobileCardZone, type TinkerPlace } from './deck-context.ts';
 	import TinkerPanel from './TinkerPanel.svelte';
 
 	type Props = {
@@ -30,8 +30,8 @@
 		cardOpacity,
 		offsetVh = 0,
 		prompt,
-		place = 'bottom-right',
-		mobilePlace = 'bottom',
+		place = UI_DEFAULTS.tinkerPlace,
+		mobilePlace = UI_DEFAULTS.tinkerMobilePlace,
 		isMobile = false,
 		oninteract
 	}: Props = $props();
@@ -105,9 +105,7 @@
 		z-index: 22;
 		width: min(23.5rem, calc(var(--pane-width, 100vw) - 2rem));
 		border-radius: 14px;
-		background: color-mix(in srgb, var(--bg) 96%, transparent);
-		backdrop-filter: blur(16px);
-		-webkit-backdrop-filter: blur(16px);
+		background: color-mix(in srgb, var(--bg) 98%, transparent);
 		border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
 		box-shadow:
 			0 16px 40px rgba(0, 0, 0, 0.26),

@@ -12,6 +12,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parse as parseSvelte } from 'svelte/compiler';
 import ts from 'typescript';
@@ -25,22 +26,24 @@ import { AllPackages } from 'mathjax-full/js/input/tex/AllPackages.js';
 import { SerializedMmlVisitor } from 'mathjax-full/js/core/MmlTree/SerializedMmlVisitor.js';
 import {
 	BEZIER_FLATNESS_UNITS,
+	STAGE_UNITS_PER_EM,
 	parseGlyphPath2D,
+	type CompiledFormulaPart,
+	type CompiledFormulaPayload,
 	type Point2D
 } from './engine/glyph-path.ts';
 
-export { parseGlyphPath2D };
+export { STAGE_UNITS_PER_EM, parseGlyphPath2D, type CompiledFormulaPart };
+export type CompiledFormulaData = CompiledFormulaPayload;
 
 type LiteAdaptorInstance = ReturnType<typeof liteAdaptor>;
 type LiteNode = Parameters<LiteAdaptorInstance['kind']>[0];
 type LiteElement = Parameters<LiteAdaptorInstance['getAttribute']>[0];
 
-/** Fixed typographic scale across ALL `Formula`s & `LiveNumber`s: `1 em (1000 font units) = 0.38 stage units`. */
-export const STAGE_UNITS_PER_EM = 0.38;
 const FONT_UNIT_SCALE = STAGE_UNITS_PER_EM / 1000;
 
 /** Bump whenever glyph extraction, scaling, or payload shape changes to auto-invalidate disk cache. */
-const FORMULA_CACHE_VERSION = 8;
+const FORMULA_CACHE_VERSION = 10;
 const MATHJAX_VERSION = String(mathjax.version ?? '3');
 const COMPILER_CODE_HASH = (() => {
 	try {
@@ -227,20 +230,6 @@ type ExtractedGlyph = {
 	minX: number;
 };
 
-export type CompiledFormulaPart = {
-	key: string;
-	/** Compact flat `[x0, y0, x1, y1, ...]` stage coordinates per closed contour. */
-	contours: number[][];
-};
-
-export type CompiledFormulaData = {
-	__tkFormula: 1;
-	source: string;
-	mml: string;
-	baselineY: number;
-	parts: CompiledFormulaPart[];
-};
-
 export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 	if (/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(rawLatex)) {
 		throw new Error(
@@ -317,9 +306,30 @@ export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 
 		const clsAttr = adaptor.getAttribute(el, 'class');
 		if (clsAttr) {
-			for (const tok of clsAttr.trim().split(/\s+/)) {
-				if (!tok || tok.startsWith('MJX-') || tok.startsWith('mjx-')) continue;
-				curKey = tok.startsWith('tk-') ? tok.slice(3) : tok;
+			const rawTokens = String(clsAttr).trim().split(/\s+/).filter(Boolean);
+			if (rawTokens.some((tok) => tok === 'MathJax_ref' || tok.startsWith('MathJax_ref'))) {
+				throw new Error(
+					'LaTeX cross-references (\\ref / \\eqref) are not supported in isolated Formula expressions.'
+				);
+			}
+			const userTokens = rawTokens.filter(
+				(tok: string) =>
+					!tok.startsWith('MJX-') &&
+					!tok.startsWith('mjx-') &&
+					!tok.startsWith('MathJax')
+			);
+			if (userTokens.length > 1) {
+				throw new Error(
+					`Formula \\class{...} key must be a single identifier without spaces (got "${userTokens.join(' ')}").`
+				);
+			}
+			if (userTokens.length === 1) {
+				if (userTokens[0].includes('#')) {
+					throw new Error(
+						`Formula \\class{...} key "${userTokens[0]}" must not contain "#" (reserved for automatic symbol#occurrence keys).`
+					);
+				}
+				curKey = userTokens[0];
 				curScope = nextScopeId++;
 			}
 		}
@@ -565,11 +575,21 @@ export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 		}
 	}
 
-	// 3. Merge glyphs belonging to the same explicit `\class{key}{...}` scope, sort left-to-right,
-	//    and assign deterministic keys (`explicitKey` or `symbol#occurrence`).
+	// 3. Count raw symbol occurrences in true left-to-right `minX` order (including glyphs inside
+	//    `\class{...}` so tagging a middle term never shifts downstream `x#n` indices), merge glyphs
+	//    sharing an explicit `\class{key}{...}` scope, and assign deterministic keys.
+	const symOccurrenceByGlyph = new Map<ExtractedGlyph, number>();
+	const rawSymCounts = new Map<string, number>();
+	for (const g of [...rawGlyphs].sort((a, b) => a.minX - b.minX)) {
+		const next = (rawSymCounts.get(g.symbol) ?? 0) + 1;
+		rawSymCounts.set(g.symbol, next);
+		symOccurrenceByGlyph.set(g, next);
+	}
+
 	type MergedItem = {
 		explicitKey: string | null;
 		symbol: string;
+		autoIndex: number;
 		contours: Point2D[][];
 		minX: number;
 	};
@@ -577,6 +597,7 @@ export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 	const unmerged: MergedItem[] = [];
 
 	for (const g of rawGlyphs) {
+		const occ = symOccurrenceByGlyph.get(g) ?? 1;
 		if (g.explicitKey !== null && g.explicitScopeId !== null) {
 			const existing = mergedByScope.get(g.explicitScopeId);
 			if (existing) {
@@ -586,6 +607,7 @@ export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 				mergedByScope.set(g.explicitScopeId, {
 					explicitKey: g.explicitKey,
 					symbol: g.symbol,
+					autoIndex: occ,
 					contours: [...g.contours],
 					minX: g.minX
 				});
@@ -594,6 +616,7 @@ export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 			unmerged.push({
 				explicitKey: null,
 				symbol: g.symbol,
+				autoIndex: occ,
 				contours: g.contours,
 				minX: g.minX
 			});
@@ -601,20 +624,32 @@ export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 	}
 
 	const allItems = [...mergedByScope.values(), ...unmerged].sort((a, b) => a.minX - b.minX);
-	const keyCounts = new Map<string, number>();
+	const explicitCounts = new Map<string, number>();
 	const usedKeys = new Set<string>();
+	for (const item of allItems) {
+		if (item.explicitKey === null) {
+			usedKeys.add(`${item.symbol}#${item.autoIndex}`);
+		}
+	}
 	const parts: CompiledFormulaPart[] = allItems.map((item) => {
 		const isExplicit = item.explicitKey !== null;
 		const base = isExplicit ? item.explicitKey! : item.symbol;
-		const counterNamespace = isExplicit ? `exp:${base}` : `sym:${base}`;
-		let count = (keyCounts.get(counterNamespace) ?? 0) + 1;
-		let key = isExplicit && count === 1 ? base : `${base}#${count}`;
-		while (usedKeys.has(key)) {
-			count++;
+		let count: number;
+		let key: string;
+		if (isExplicit) {
+			count = (explicitCounts.get(base) ?? 0) + 1;
+			explicitCounts.set(base, count);
+			key = count === 1 ? base : `${base}#${count}`;
+			while (usedKeys.has(key)) {
+				count++;
+				key = `${base}#${count}`;
+			}
+			explicitCounts.set(base, count);
+			usedKeys.add(key);
+		} else {
+			count = item.autoIndex;
 			key = `${base}#${count}`;
 		}
-		keyCounts.set(counterNamespace, count);
-		usedKeys.add(key);
 
 		const contours = item.contours.map((contour) => {
 			const flat: number[] = [];
@@ -776,6 +811,7 @@ export function transformFormulaSource(
 		onCompileDone?: (file: string, count: number, ms: number) => void;
 	}
 ): string | null {
+	if (id.startsWith('\0')) return null;
 	const qIdx = id.indexOf('?');
 	const cleanId = qIdx === -1 ? id : id.slice(0, qIdx);
 	const query = qIdx === -1 ? '' : id.slice(qIdx);
@@ -786,18 +822,16 @@ export function transformFormulaSource(
 	) {
 		return null;
 	}
+	const normCleanId = cleanId.replace(/\\/g, '/');
 	if (
-		cleanId.includes('node_modules') ||
-		cleanId.endsWith('/formula.svelte.ts') ||
-		cleanId.endsWith('\\formula.svelte.ts') ||
-		cleanId.endsWith('/glyph-path.ts') ||
-		cleanId.endsWith('\\glyph-path.ts') ||
-		cleanId.endsWith('/vite-formula-plugin.ts') ||
-		cleanId.endsWith('\\vite-formula-plugin.ts')
+		normCleanId.includes('node_modules') ||
+		normCleanId.endsWith('/lib/engine/formula.svelte.ts') ||
+		normCleanId.endsWith('/lib/engine/glyph-path.ts') ||
+		normCleanId.endsWith('/lib/vite-formula-plugin.ts')
 	) {
 		return null;
 	}
-	if (!/\.(?:ts|js|svelte)$/.test(cleanId)) return null;
+	if (!/\.(?:[cm]?[tj]sx?|svelte)$/.test(cleanId)) return null;
 	if (!/\bFormula\b/.test(code)) return null;
 
 	const regions = scriptRegionsForFile(code, cleanId, reportError);
@@ -937,7 +971,27 @@ type DiskCachePayload = {
 	entries: Record<string, string>;
 };
 
+function pruneStaleDiskCaches(): void {
+	try {
+		const dir = path.dirname(CACHE_FILE);
+		if (!fs.existsSync(dir)) return;
+		const keep = path.basename(CACHE_FILE);
+		for (const entry of fs.readdirSync(dir)) {
+			if (
+				entry !== keep &&
+				entry.startsWith('tk-formula-cache-v') &&
+				entry.endsWith('.json')
+			) {
+				fs.unlinkSync(path.join(dir, entry));
+			}
+		}
+	} catch {
+		// Ignore read-only environments
+	}
+}
+
 function loadDiskCache(cache: Map<string, string>): void {
+	pruneStaleDiskCaches();
 	try {
 		if (!fs.existsSync(CACHE_FILE)) return;
 		const parsed = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')) as Partial<DiskCachePayload>;
@@ -993,19 +1047,22 @@ export function viteFormulaPlugin(): Plugin {
 		}, 250);
 	};
 
+	const flushPendingSave = () => {
+		if (saveTimer !== undefined) {
+			clearTimeout(saveTimer);
+			saveTimer = undefined;
+			saveDiskCache(cache);
+		}
+	};
+
 	return {
 		name: 'tinkertelling-formula-compiler',
 		enforce: 'pre',
 		configureServer(server) {
 			devServer = server;
 		},
-		buildEnd() {
-			if (saveTimer !== undefined) {
-				clearTimeout(saveTimer);
-				saveTimer = undefined;
-				saveDiskCache(cache);
-			}
-		},
+		buildEnd: flushPendingSave,
+		closeBundle: flushPendingSave,
 		transform(code, id) {
 			const filePath = id.split('?')[0];
 			return transformFormulaSource(

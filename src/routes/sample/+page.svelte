@@ -4,7 +4,7 @@
 	import { onMount } from 'svelte';
 
 	onMount(() => {
-		void goto(resolve('/engine'), { replaceState: true });
+		void goto(resolve('/engine'), { replace: true });
 	});
 </script>
 

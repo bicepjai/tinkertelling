@@ -71,12 +71,12 @@ const SSR_DARK: Palette = {
 const SSR_PAPER: Palette = {
 	paper: [0.925, 0.969, 0.961],
 	ink: [0.027, 0.133, 0.169],
-	muted: [0.239, 0.424, 0.471],
-	accent: [0.769, 0.373, 0.0],
-	secondary: [0.0, 0.471, 0.573],
-	tertiary: [0.678, 0.094, 0.408],
-	positive: [0.047, 0.51, 0.306],
-	danger: [0.8, 0.184, 0.063]
+	muted: [0.216, 0.392, 0.439],
+	accent: [0.62, 0.294, 0.0],
+	secondary: [0.0, 0.408, 0.502],
+	tertiary: [0.62, 0.082, 0.369],
+	positive: [0.039, 0.431, 0.259],
+	danger: [0.71, 0.157, 0.047]
 };
 
 export const DEFAULT_ENDPOINTS: ThemeEndpoints = {

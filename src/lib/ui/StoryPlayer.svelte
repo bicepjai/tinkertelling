@@ -10,7 +10,7 @@
 	import type { Story } from '$lib/story';
 	import Beat from './Beat.svelte';
 	import Callout from './Callout.svelte';
-	import type { DeckLayoutMode, StoryUIConfig } from './deck-context.ts';
+	import { resolveStoryUI, type DeckLayoutMode, type StoryUIConfig } from './deck-context.ts';
 	import Deck from './Deck.svelte';
 	import StageAttach from './StageAttach.svelte';
 
@@ -25,13 +25,13 @@
 	} = $props();
 
 	const paperMix = $derived(story.paperMix ? story.paperMix() : 0);
+	const resolvedUI = $derived(resolveStoryUI(story, ui));
 </script>
 
 <Deck
 	scene={story.scene}
 	{mode}
 	{paperMix}
-	audioSrc={story.audioSrc}
 	idle={story.idle ?? true}
 >
 	{#snippet header()}
@@ -44,7 +44,7 @@
 	{#snippet overlays()}
 		{#if story.attaches}
 			{#each story.attaches as att, idx (att.id ?? idx)}
-				{@const attUi = att.id ? ui.attaches?.[att.id] : undefined}
+				{@const attUi = att.id ? resolvedUI.attaches[att.id] : undefined}
 				<StageAttach
 					of={att.of}
 					at={att.at}
@@ -52,7 +52,7 @@
 					align={attUi?.align}
 					role={att.role}
 					pill={att.pill}
-					opacity={att.opacity ? att.opacity() : 1}
+					opacity={att.opacity?.()}
 				>
 					{typeof att.text === 'function' ? att.text() : att.text}
 				</StageAttach>
@@ -61,7 +61,7 @@
 
 		{#if story.callouts}
 			{#each story.callouts as c, idx (c.id ?? idx)}
-				{@const calloutUi = c.id ? ui.callouts?.[c.id] : undefined}
+				{@const calloutUi = c.id ? resolvedUI.callouts[c.id] : undefined}
 				<Callout
 					of={c.of}
 					at={c.at}
@@ -69,30 +69,30 @@
 					title={c.title}
 					detail={typeof c.detail === 'function' ? c.detail() : c.detail}
 					role={c.role}
-					opacity={c.opacity ? c.opacity() : 1}
+					opacity={c.opacity?.()}
 				/>
 			{/each}
 		{/if}
 	{/snippet}
 
 	{#each story.beats as b (b.id)}
-		{@const beatUi = ui.beats?.[b.id]}
+		{@const beatUi = resolvedUI.beats[b.id]}
 		{@const paragraphs = Array.isArray(b.prose) ? b.prose : [b.prose]}
 		<Beat
 			id={b.id}
-			place={beatUi?.card?.place ?? 'center'}
-			mobilePlace={beatUi?.card?.mobilePlace ?? 'bottom'}
-			enabled={beatUi?.card?.enabled ?? true}
-			stageDim={beatUi?.card?.stageDim}
+			place={beatUi.card.place}
+			mobilePlace={beatUi.card.mobilePlace}
+			enabled={beatUi.card.enabled}
+			stageDim={beatUi.card.stageDim}
 			eyebrow={b.section}
 			title={b.title}
 			formula={b.code}
 			prompt={b.tinkerPrompt}
 			tinker={b.tinker}
-			tinkerPlace={beatUi?.tinker?.place}
-			tinkerMobilePlace={beatUi?.tinker?.mobilePlace}
-			tinkerEntryFade={beatUi?.tinker?.entryFade}
-			maxControls={beatUi?.tinker?.maxControls}
+			tinkerPlace={beatUi.tinker.place}
+			tinkerMobilePlace={beatUi.tinker.mobilePlace}
+			tinkerEntryFade={beatUi.tinker.entryFade}
+			maxControls={beatUi.tinker.maxControls}
 		>
 			{#each paragraphs as p, pIdx (pIdx)}
 				<p>{p}</p>

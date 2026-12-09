@@ -29,6 +29,7 @@ export class Param {
 	tinkerWeight = $state(1);
 	readonly defaultDiscrete: boolean;
 	activeDiscrete = $state(false);
+	isAnimated = false;
 
 	get baseValue(): number {
 		return this.#baseValue.value;

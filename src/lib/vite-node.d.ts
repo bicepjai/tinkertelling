@@ -7,6 +7,8 @@ declare module 'node:fs' {
 		readFileSync(path: string, encoding: 'utf8'): string;
 		writeFileSync(path: string, data: string, encoding?: 'utf8'): void;
 		mkdirSync(path: string, options?: { recursive?: boolean }): void;
+		readdirSync(path: string): string[];
+		unlinkSync(path: string): void;
 	};
 	export default fs;
 }
@@ -34,6 +36,9 @@ declare module 'node:path' {
 	export default path;
 }
 
-declare const process: {
-	cwd(): string;
-};
+declare module 'node:process' {
+	const process: {
+		cwd(): string;
+	};
+	export default process;
+}

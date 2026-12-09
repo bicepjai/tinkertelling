@@ -24,6 +24,7 @@ import {
 	lerp,
 	lerpVec,
 	mixRgb,
+	newellNormal,
 	normVec,
 	resamplePiece,
 	rotatePoint3D,
@@ -339,6 +340,9 @@ export function parseRawSvgPath(
 		do {
 			const rel = cmd === cmd.toLowerCase();
 			const upper = cmd.toUpperCase();
+			if (upper !== 'M' && currPts.length === 0) {
+				currPts = [[cx, cy * ySign, 0]];
+			}
 			if (upper === 'M') {
 				flushOpen(false);
 				const nx = readNumber() + (rel ? cx : 0);
@@ -563,14 +567,8 @@ export function faceCentroid(vertices: Vec3[], face: number[]): Vec3 {
 }
 
 export function faceNormal(vertices: Vec3[], face: number[]): Vec3 {
-	const n: Vec3 = [0, 0, 0];
-	for (let i = 0; i < face.length; i++) {
-		const p = vertices[face[i]];
-		const q = vertices[face[(i + 1) % face.length]];
-		n[0] += (p[1] - q[1]) * (p[2] + q[2]);
-		n[1] += (p[2] - q[2]) * (p[0] + q[0]);
-		n[2] += (p[0] - q[0]) * (p[1] + q[1]);
-	}
+	const ring = face.map((idx) => vertices[idx]);
+	const n = newellNormal(ring);
 	const l = lenVec(n) || 1;
 	return [n[0] / l, n[1] / l, n[2] / l];
 }
@@ -1080,8 +1078,8 @@ export class Brace extends Shape {
 		const op = this.effectiveOpacity;
 		if (op < 0.01) return [];
 
-		const aWorld = this.transformPoint(this.fromFn());
-		const bWorld = this.transformPoint(this.toFn());
+		const aWorld = this.projectOverlayPoint(this.transformPoint(this.fromFn()), cam);
+		const bWorld = this.projectOverlayPoint(this.transformPoint(this.toFn()), cam);
 		const pa = cam.project(aWorld);
 		const pb = cam.project(bWorld);
 
@@ -1094,12 +1092,13 @@ export class Brace extends Shape {
 		const uy = ty / len;
 
 		const midLocal = lerpVec(this.fromFn(), this.toFn(), 0.5);
+		const midRaw = this.transformPoint(midLocal);
 		const midWorld = lerpVec(aWorld, bWorld, 0.5);
 		const dirWorld = normVec(
-			subVec(this.transformPoint(addVec(midLocal, this.direction)), this.transformPoint(midLocal))
+			subVec(this.transformPoint(addVec(midLocal, this.direction)), midRaw)
 		);
 		const pm = cam.project(midWorld);
-		const pd = cam.project(addVec(midWorld, dirWorld));
+		const pd = cam.project(this.projectOverlayPoint(addVec(midRaw, dirWorld), cam));
 		const sdx = pd.x - pm.x;
 		const sdy = pd.y - pm.y;
 
@@ -1112,7 +1111,7 @@ export class Brace extends Shape {
 
 		const p0x = pa.x + nx * this.buffPx;
 		const p0y = pa.y + ny * this.buffPx;
-		const depth = clamp(len * 0.075, 8, 13) * this.scale;
+		const depth = clamp(len * 0.075, 8, 13) * this.worldScale;
 		const r = Math.min(depth * 1.15, len * 0.18);
 		const arm = depth * 0.85;
 		const tip = depth * 1.75;
@@ -1271,14 +1270,18 @@ export class Axes extends Group implements CoordinateFrame {
 		return [x, y, rel[2]];
 	}
 
-	samplePlot(fn: (x: number) => number, xSpan?: [number, number]): Vec3[] {
+	#forCurveParent(curve: Curve | undefined, stagePt: Vec3): Vec3 {
+		return curve?.parent ? curve.parent.inverseTransformPoint(stagePt) : stagePt;
+	}
+
+	samplePlot(fn: (x: number) => number, xSpan?: [number, number], hostCurve?: Curve): Vec3[] {
 		const [x0, x1] = xSpan ?? this.xRange;
 		const [yMin, yMax] = this.yRange;
 		const yPad = Math.max(0, yMax - yMin) * 0.15;
 		return Array.from({ length: DEFAULT_SAMPLES }, (_, i) => {
 			const x = lerp(x0, x1, i / (DEFAULT_SAMPLES - 1));
 			const y = clamp(fn(x), yMin, yMax + yPad);
-			return this.toStage([x, y, 0]);
+			return this.#forCurveParent(hostCurve, this.toStage([x, y, 0]));
 		});
 	}
 
@@ -1289,13 +1292,16 @@ export class Axes extends Group implements CoordinateFrame {
 		const rawSpan = style.xSpan;
 		const spanFn: () => [number, number] =
 			typeof rawSpan === 'function' ? rawSpan : () => rawSpan ?? this.xRange;
-		return new Curve(() => this.samplePlot(fn, spanFn()), {
+		let curve: Curve | undefined;
+		curve = new Curve(() => this.samplePlot(fn, spanFn(), curve), {
 			name: 'PlotCurve',
 			role: 'accent',
 			strokeWidth: 3.6,
+			exact: true,
 			fade: () => this.effectiveOpacity,
 			...style
 		});
+		return curve;
 	}
 
 	/** Live secant/tangent line segment to `fn` at `xGetter()`. */
@@ -1306,14 +1312,15 @@ export class Axes extends Group implements CoordinateFrame {
 	): Curve {
 		const halfDx = options.dx ?? (this.xRange[1] - this.xRange[0]) * 0.14;
 		const eps = 1e-4;
-		return new Curve(
+		let curve: Curve | undefined;
+		curve = new Curve(
 			() => {
 				const x0 = xGetter();
 				const y0 = fn(x0);
 				const slope = (fn(x0 + eps) - fn(x0 - eps)) / (2 * eps);
 				return linePoints(
-					this.toStage([x0 - halfDx, y0 - slope * halfDx, 0]),
-					this.toStage([x0 + halfDx, y0 + slope * halfDx, 0])
+					this.#forCurveParent(curve, this.toStage([x0 - halfDx, y0 - slope * halfDx, 0])),
+					this.#forCurveParent(curve, this.toStage([x0 + halfDx, y0 + slope * halfDx, 0]))
 				);
 			},
 			{
@@ -1324,6 +1331,7 @@ export class Axes extends Group implements CoordinateFrame {
 				...options
 			}
 		);
+		return curve;
 	}
 
 	/** Filled area polygon between `y = 0` and `fn(x)` over `[x0, x1]`. */
@@ -1333,13 +1341,14 @@ export class Axes extends Group implements CoordinateFrame {
 		style: CurveStyle = {}
 	): Curve {
 		const spanFn = typeof span === 'function' ? span : () => span;
-		return new Curve(
+		let curve: Curve | undefined;
+		curve = new Curve(
 			() => {
 				const [a, b] = spanFn();
 				if (Math.abs(b - a) < 1e-4) return [];
-				const top = this.samplePlot(fn, [a, b]);
-				const pStart = this.toStage([a, 0, 0]);
-				const pEnd = this.toStage([b, 0, 0]);
+				const top = this.samplePlot(fn, [a, b], curve);
+				const pStart = this.#forCurveParent(curve, this.toStage([a, 0, 0]));
+				const pEnd = this.#forCurveParent(curve, this.toStage([b, 0, 0]));
 				return { points: [pStart, ...top, pEnd, pStart], closed: true };
 			},
 			{
@@ -1348,18 +1357,24 @@ export class Axes extends Group implements CoordinateFrame {
 				strokeWidth: 1.5,
 				fillOpacity: 0.24,
 				closed: true,
+				exact: true,
 				fade: () => this.effectiveOpacity,
 				...style
 			}
 		);
+		return curve;
 	}
 
 	/** Vertical drop line from `(x, 0)` up to `(x, fn(x))`. */
 	dropLine(fn: (x: number) => number, xGetter: () => number, style: CurveStyle = {}): Curve {
-		return new Curve(
+		let curve: Curve | undefined;
+		curve = new Curve(
 			() => {
 				const x = xGetter();
-				return linePoints(this.toStage([x, 0, 0]), this.toStage([x, fn(x), 0]));
+				return linePoints(
+					this.#forCurveParent(curve, this.toStage([x, 0, 0])),
+					this.#forCurveParent(curve, this.toStage([x, fn(x), 0]))
+				);
 			},
 			{
 				name: 'DropLine',
@@ -1370,6 +1385,7 @@ export class Axes extends Group implements CoordinateFrame {
 				...style
 			}
 		);
+		return curve;
 	}
 }
 

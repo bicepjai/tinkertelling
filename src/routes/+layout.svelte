@@ -245,8 +245,6 @@
 		border-radius: 999px;
 		background: var(--hud-bg);
 		border: 1px solid var(--hud-border);
-		backdrop-filter: blur(12px);
-		-webkit-backdrop-filter: blur(12px);
 		color: var(--hud-ink);
 		text-decoration: none;
 		font-family: var(--font-display);
@@ -271,8 +269,6 @@
 		border-radius: 999px;
 		background: var(--hud-bg);
 		border: 1px solid var(--hud-border);
-		backdrop-filter: blur(12px);
-		-webkit-backdrop-filter: blur(12px);
 	}
 
 	.nav-pill {
@@ -301,23 +297,31 @@
 	.theme-pill {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.34rem;
+		gap: 0.36rem;
 		font-family: var(--font-body);
 		font-size: 0.76rem;
 		font-weight: 500;
-		color: var(--hud-ink);
-		background: color-mix(in srgb, var(--role-secondary-dark) 16%, transparent);
-		border: 1px solid color-mix(in srgb, var(--role-secondary-dark) 36%, transparent);
+		color: var(--hud-muted);
+		background: transparent;
+		border: 1px solid var(--hud-border);
 		padding: 0.24rem 0.62rem;
 		border-radius: 999px;
 		cursor: pointer;
+		transition:
+			color 0.18s ease,
+			border-color 0.18s ease;
+	}
+
+	.theme-pill:hover {
+		color: var(--hud-ink);
+		border-color: color-mix(in srgb, var(--hud-ink) 28%, transparent);
 	}
 
 	.theme-swatch {
-		width: 8px;
-		height: 8px;
+		width: 7px;
+		height: 7px;
 		border-radius: 999px;
-		background: linear-gradient(135deg, var(--role-secondary-dark), var(--role-tertiary-dark));
+		background: var(--role-accent-dark);
 	}
 
 	.site-footer {
@@ -325,8 +329,6 @@
 		z-index: 20;
 		border-top: 1px solid var(--hud-border);
 		background: var(--hud-bg);
-		backdrop-filter: blur(10px);
-		-webkit-backdrop-filter: blur(10px);
 	}
 
 	.footer-inner {
@@ -373,8 +375,6 @@
 		border-radius: 999px;
 		background: var(--hud-bg);
 		border: 1px solid var(--hud-border);
-		backdrop-filter: blur(12px);
-		-webkit-backdrop-filter: blur(12px);
 		color: var(--hud-ink);
 		cursor: pointer;
 	}
@@ -434,8 +434,6 @@
 		border-radius: 14px;
 		background: var(--hud-bg);
 		border: 1px solid var(--hud-border);
-		backdrop-filter: blur(16px);
-		-webkit-backdrop-filter: blur(16px);
 		box-shadow: 0 18px 42px rgba(0, 0, 0, 0.36);
 		display: flex;
 		flex-direction: column;
@@ -503,8 +501,8 @@
 		border-radius: 999px;
 		font-size: 0.76rem;
 		color: var(--hud-ink);
-		background: color-mix(in srgb, var(--role-secondary-dark) 16%, transparent);
-		border: 1px solid color-mix(in srgb, var(--role-secondary-dark) 36%, transparent);
+		background: transparent;
+		border: 1px solid var(--hud-border);
 	}
 
 	@media (max-width: 980px) {

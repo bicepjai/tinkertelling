@@ -208,7 +208,7 @@
 		type="button"
 		class="step-btn"
 		aria-label="Next beat card"
-		disabled={beatIdx >= totalBeats - 1}
+		disabled={beatIdx >= totalBeats - 1 && !beforeCurrentCard}
 		onclick={() => stepBeat(1)}
 	>
 		›
@@ -232,9 +232,7 @@
 		width: min(36rem, calc(var(--pane-width, 100vw) - 1.5rem));
 		padding: 0.38rem 0.58rem;
 		border-radius: 999px;
-		background: color-mix(in srgb, var(--bg) 90%, transparent);
-		backdrop-filter: blur(14px);
-		-webkit-backdrop-filter: blur(14px);
+		background: color-mix(in srgb, var(--bg) 96%, transparent);
 		border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
 		box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
 		user-select: none;

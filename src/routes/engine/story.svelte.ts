@@ -146,7 +146,6 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				prose:
 					'Dragging two endpoints apart in opposite directions opens the first dimension and creates measurable length along a coordinate line. Live span readouts track the half-length L and full distance 2L as the segment stretches or bends into a circular arc.',
 				code: 'NumberLine + growFrom(arc, ORIGIN) + Brace(left, right) + write(span)',
-				tinkerPrompt: 'Stretch Half-span L: watch total length 2L update in lockstep.',
 				tinker: [
 					{
 						kind: 'slider',
@@ -162,7 +161,6 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				prose:
 					'Bringing the two free endpoints together eliminates the boundary and encloses a two-dimensional region, forcing the exterior turns around the perimeter to sum to 2π. Adding vertices smooths sharp polygonal corners step by step toward a circle of constant curvature.',
 				code: 'stagger(actor) + saveState() / restore() + transformMatching(rowA, rowB)',
-				tinkerPrompt: 'Switch closed n-gon forms: notice when the right-angle corner appears.',
 				tinker: [
 					{
 						kind: 'select',
@@ -185,7 +183,6 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				prose:
 					"Archimedes related a circle's area to a right triangle by slicing concentric rings of circumference 2πu and laying them out by radius from 0 to r. Sweeping a vertical probe across the graph accumulates those thin strips into the parabolic area curve A(r) = πr².",
 				code: 'areaUnder(fn, [0, r]) + tangentLine(fn, r) + dropLine(fn, r) + flash(curve)',
-				tinkerPrompt: 'Sweep radius r: compare shaded area πr² with its instantaneous slope 2πr.',
 				tinker: [
 					{
 						kind: 'slider',
@@ -201,7 +198,6 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				prose:
 					'Rotating the camera off the flat plane reveals the third spatial axis as the graph opens into a square sheet of side W = √A and area W². Two independent surface coordinates now span a flat patch ready to bend in space.',
 				code: 'scene.frameCamera(bounds, { yaw: 0.62, pitch: 0.46, padding: 1.36 })',
-				tinkerPrompt: 'Scale sheet width W: how fast does surface area W² grow?',
 				tinker: [{ kind: 'slider', param: sheetWidth, target: mainSurface }]
 			},
 			{
@@ -211,8 +207,7 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				prose:
 					'Carl Friedrich Gauss showed in 1827 that a surface curving upward along one principal axis and downward along the perpendicular axis carries negative Gaussian curvature. Beneath the saddle, planar gradient vectors trace how slope grows outward along the rising ridges and plunges into the valleys.',
 				code: 'surface.warp(([x, y, z]) => [x, y + k * (x² − z²), z])',
-				tinkerPrompt:
-					'Pass Gaussian warp k through zero to invert the saddle and reverse the flow.',
+				tinkerPrompt: 'Pass k through zero to invert the saddle and reverse the gradient flow.',
 				tinker: [{ kind: 'slider', param: curvatureK, target: [mainSurface, saddleFlow] }]
 			},
 			{
@@ -222,7 +217,6 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				prose:
 					'Relaxing the saddle back to zero curvature allows two opposite edges of the flat sheet to roll together along a single seam, forming a circular cylinder with two separate rim loops. Because rolling bends the sheet in space without stretching distances inside it, the cylinder remains intrinsically flat.',
 				code: 'sweptTubeGrid(profile, extrusion, ringCurl, GRID_N)',
-				tinkerPrompt: 'Vary meridian radius, extrusion length, or switch into drafting paper mode.',
 				tinker: [
 					{ kind: 'slider', param: minorRadius, target: boundaryRims },
 					{ kind: 'slider', param: extrusion, target: mainSurface },
@@ -236,7 +230,6 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				prose:
 					'Curling the cylinder until its two circular rims fuse eliminates the remaining boundary and closes the surface into a ring torus with one central hole. A sliding clipping plane slices open the hollow interior while the Euler characteristic drops to zero for genus one.',
 				code: 'setClipPlane({ normal: [-1, 0, 0], constant: sliceOffset })',
-				tinkerPrompt: 'Unroll torus closure, slice the interior with x, or inspect wireframe.',
 				tinker: [
 					{ kind: 'slider', param: minorRadius, target: mainSurface },
 					{ kind: 'slider', param: ringCurl, target: mainSurface },
@@ -251,8 +244,7 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				prose:
 					'Cutting the seams back open returns the torus to a flat net that hinges upward into the convex Platonic solids studied by Euclid and Leonhard Euler. Placing a new vertex at the center of every outer face inscribes the dual polyhedron, trading vertices and faces while keeping V − E + F = 2 invariant.',
 				code: 'fold: -1 → 0 → 1 · explode · setWireframe · scene.onIdle(...)',
-				tinkerPrompt:
-					'Switch all 5 Platonic solids, take the dual, or explode faces — why does V − E + F stay 2?',
+				tinkerPrompt: 'Inscribe the dual solid or switch forms — why does V − E + F stay 2?',
 				tinker: [
 					{
 						kind: 'select',

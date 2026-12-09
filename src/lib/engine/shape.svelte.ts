@@ -41,9 +41,21 @@ import {
 	type Vec3
 } from './math.ts';
 import { perspectiveScale, type Camera } from './camera.svelte.ts';
-import type { Param } from './param.svelte.ts';
+import { Param } from './param.svelte.ts';
 import type { RateFunc } from './rate-functions.ts';
-import type { AnimSpec, MotionTiming } from './timeline.ts';
+import { onceAtStart, type AnimSpec, type MotionTiming } from './timeline.ts';
+
+/** Viewer-controlled fidelity tier (`'mobile'` compact viewport, `'desktop'` full viewport, `'video'` offline export). */
+export type RenderTier = 'mobile' | 'desktop' | 'video';
+
+/** Per-tier morph execution mode (`'morph'` interpolates contours; `'crossfade'` glides + fades cached static shapes). */
+export type MorphTierStrategy = 'morph' | 'crossfade';
+
+/** Optional author creative overrides for how a morph or `transformMatching` behaves per `RenderTier`. */
+export type MorphTierOptions = {
+	tiers?: Partial<Record<RenderTier, MorphTierStrategy>>;
+	samplesByTier?: Partial<Record<RenderTier, number>>;
+};
 
 let nextId = 1;
 
@@ -224,6 +236,27 @@ export type RotationStep = {
 	about?: Vec3;
 };
 
+/**
+ * Additive unrotated body-space pivot offset `u * (fromScale - toScale) * (stepRawPivot() - localPivot)`
+ * evaluated dynamically on `Group`s so moved or morphed children always scale around their live center
+ * while stationary siblings inside rotated/scaled `Group`s never slide.
+ */
+export type ScalePivotOffset = {
+	fromScale: number;
+	toScale: number;
+	/** Dynamic body-space pivot (`() => this.rawStepPivot()` on `Group`), or explicit `fixedDelta` on `restore()`. */
+	rawPivot?: () => Vec3;
+	fixedDelta?: () => Vec3;
+	progress: Param;
+};
+
+export type EntranceScaleWindow = {
+	startMs: number;
+	endMs: number;
+	targetScale: number;
+	offsetProgress?: Param;
+};
+
 export type ColorTarget = ColorRole | ((resolveRole: (role: ColorRole) => Rgb) => Rgb);
 
 export type ColorStep = {
@@ -251,6 +284,7 @@ export type SavedShapeState = {
 	shiftY: number;
 	shiftZ: number;
 	scale: number;
+	scaleOffsetAtSave: Vec3;
 	opacity: number;
 	presence: number;
 	pivotAtSave: Vec3;
@@ -264,15 +298,61 @@ export type SavedShapeState = {
 export type UpdaterFn<T extends Shape = Shape> = (
 	shape: T,
 	sceneTimeSec: number,
-	wallTimeSec: number
+	beatIdleSec: number
 ) => void;
 
-export type MorphStepOptions = {
+export type MorphStepOptions = MorphTierOptions & {
 	arcAngle?: number;
 	arcAxis?: Vec3;
 	targetScreenAnchor?: () => Vec3;
 	immutable?: boolean;
+	/** Default `'mobile'` strategy when `tiers.mobile` is unset (`'morph'` for `morph()`, `'crossfade'` for `transformMatching()`). */
+	defaultMobileStrategy?: MorphTierStrategy;
 };
+
+export function resolveMorphStrategy(
+	meta: (MorphTierOptions & { defaultMobileStrategy?: MorphTierStrategy }) | undefined,
+	tier: RenderTier
+): MorphTierStrategy {
+	return (
+		meta?.tiers?.[tier] ??
+		(tier === 'mobile' ? (meta?.defaultMobileStrategy ?? 'morph') : 'morph')
+	);
+}
+
+export function crossfadeOpacityMultiplier(frac: number): number {
+	return Math.abs(1 - 2 * frac);
+}
+
+/** Checks whether two centered point clouds with known bounding spans are translation + uniform-scale congruent. */
+export function arePointCloudsCongruent(
+	ptsA: readonly Vec3[],
+	centerA: Vec3,
+	spanA: number,
+	ptsB: readonly Vec3[],
+	centerB: Vec3,
+	spanB: number
+): boolean {
+	if (ptsA.length !== ptsB.length) return false;
+	const aDegenerate = spanA <= 1e-6;
+	const bDegenerate = spanB <= 1e-6;
+	if (aDegenerate !== bDegenerate) return false;
+	if (aDegenerate && bDegenerate) return true;
+	const scaleAB = spanB / spanA;
+	if (scaleAB <= 1e-4) return false;
+	const tolSq = (1e-3 * Math.max(1, spanB)) ** 2;
+	const [ax0, ay0, az0] = centerA;
+	const [bx0, by0, bz0] = centerB;
+	for (let i = 0; i < ptsA.length; i++) {
+		const va = ptsA[i];
+		const vb = ptsB[i];
+		const dx = vb[0] - bx0 - (va[0] - ax0) * scaleAB;
+		const dy = vb[1] - by0 - (va[1] - ay0) * scaleAB;
+		const dz = vb[2] - bz0 - (va[2] - az0) * scaleAB;
+		if (dx * dx + dy * dy + dz * dz > tolSq) return false;
+	}
+	return true;
+}
 
 export interface MorphableShape<TForm = unknown> extends Shape {
 	morphCursor: number;
@@ -285,7 +365,7 @@ export interface MorphableShape<TForm = unknown> extends Shape {
  * Numerically inverts a local 3D diffeomorphism `warpFn(x) = target` via damped 3x3 Newton-Raphson.
  * Converges to machine precision in 1 step on linear warps (`x -> 2x`) and `< 1e-10` on cubic/nonlinear warps.
  */
-function invertWarp3D(warpFn: (p: Vec3) => Vec3, target: Vec3): Vec3 {
+export function invertWarp3D(warpFn: (p: Vec3) => Vec3, target: Vec3): Vec3 {
 	let x: Vec3 = [target[0], target[1], target[2]];
 	const h = 1e-5;
 	let bestX: Vec3 = [x[0], x[1], x[2]];
@@ -396,7 +476,7 @@ export class Shape {
 		this.#shiftZ.value = v;
 	}
 
-	/** Optional direct axis-angle rotation + arbitrary multi-axis timeline `rotSteps`. */
+	/** Optional direct axis-angle rotation + ordered per-step timeline `rotSteps` & `scaleOffsets`. */
 	rotAxis: Vec3 = OUT;
 	readonly #rotAngle = new SignalCell(0);
 	get rotAngle(): number {
@@ -406,6 +486,8 @@ export class Shape {
 		this.#rotAngle.value = v;
 	}
 	readonly rotSteps: RotationStep[] = [];
+	readonly scaleOffsets: ScalePivotOffset[] = [];
+	readonly entranceWindows: EntranceScaleWindow[] = [];
 	readonly colorSteps: ColorStep[] = [];
 	savedState: SavedShapeState | null = null;
 
@@ -442,6 +524,62 @@ export class Shape {
 	set scale(v: number) {
 		this.#scale.value = v;
 	}
+
+	/**
+	 * Evaluates `fn` while restoring resting `targetScale` across active `growFrom` windows and
+	 * restoring pre-step `shift` across `shapes` (including their `Group` ancestors and descendants).
+	 */
+	static withRestingTransforms<T>(
+		shapes: readonly Shape[],
+		atMs: number,
+		preStepShifts: ReadonlyMap<Shape, Vec3> | null,
+		fn: () => T
+	): T {
+		const expanded = new Set<Shape>();
+		for (const root of shapes) {
+			for (const d of root.family()) expanded.add(d);
+			let anc = root.parent;
+			while (anc) {
+				expanded.add(anc);
+				anc = anc.parent;
+			}
+		}
+		const saved = [...expanded].map((s) => ({
+			s,
+			scale: s.scale,
+			sx: s.shiftX,
+			sy: s.shiftY,
+			sz: s.shiftZ,
+			winProgress: s.entranceWindows.map((w) => [w.offsetProgress, w.offsetProgress?.baseValue ?? 0] as const)
+		}));
+		for (const item of saved) {
+			for (const win of item.s.entranceWindows) {
+				if (atMs >= win.startMs - 1e-3 && atMs <= win.endMs + 1e-3) {
+					item.s.scale = win.targetScale;
+					if (win.offsetProgress) win.offsetProgress.baseValue = 1;
+				}
+			}
+			const pre = preStepShifts?.get(item.s);
+			if (pre) {
+				item.s.shiftX = pre[0];
+				item.s.shiftY = pre[1];
+				item.s.shiftZ = pre[2];
+			}
+		}
+		try {
+			return fn();
+		} finally {
+			for (const item of saved) {
+				item.s.scale = item.scale;
+				item.s.shiftX = item.sx;
+				item.s.shiftY = item.sy;
+				item.s.shiftZ = item.sz;
+				for (const [prog, prevBase] of item.winProgress) {
+					if (prog) prog.baseValue = prevBase;
+				}
+			}
+		}
+	}
 	readonly #role = new SignalCell<ColorRole>('ink');
 	get role(): ColorRole {
 		return this.#role.value;
@@ -466,7 +604,25 @@ export class Shape {
 	stageSpace = false;
 
 	parent: Shape | null = null;
+	sceneRef: { readonly renderTier: RenderTier; readonly currentTimeMs: number } | null = null;
 	readonly children: Shape[] = [];
+
+	get owningScene(): { readonly renderTier: RenderTier; readonly currentTimeMs: number } | null {
+		let cur: Shape | null = this;
+		while (cur) {
+			if (cur.sceneRef) return cur.sceneRef;
+			cur = cur.parent;
+		}
+		return null;
+	}
+
+	/** Active viewer `RenderTier` inherited from the owning `Scene` (`'desktop'` when standalone). */
+	get effectiveRenderTier(): RenderTier {
+		return this.owningScene?.renderTier ?? 'desktop';
+	}
+
+	/** Hook notified whenever `this.parent` changes so derived geometry caches can invalidate cleanly. */
+	onParentChanged(): void {}
 	readonly updaters: UpdaterFn<any>[] = [];
 	readonly #attachPoints = new Map<string, (self: any) => Vec3>();
 
@@ -666,7 +822,7 @@ export class Shape {
 		return this.pivotSpec ?? this.rawLocalPivot();
 	}
 
-	#hasCustomStepPivot(piv: Vec3): boolean {
+	#hasCustomRotPivot(piv: Vec3): boolean {
 		for (const step of this.rotSteps) {
 			if (
 				step.about !== undefined &&
@@ -676,6 +832,114 @@ export class Shape {
 			}
 		}
 		return false;
+	}
+
+	/** Sum of active per-step scale-pivot offsets in unrotated body space (`[0, 0, 0]` on all leaf shapes). */
+	currentScaleOffset(): Vec3 {
+		if (this.scaleOffsets.length === 0) return ORIGIN;
+		const piv = this.localPivot;
+		let ox = 0;
+		let oy = 0;
+		let oz = 0;
+		for (const entry of this.scaleOffsets) {
+			const u = entry.progress.value;
+			if (Math.abs(u) > 1e-9) {
+				if (entry.fixedDelta) {
+					const d = entry.fixedDelta();
+					ox += d[0] * u;
+					oy += d[1] * u;
+					oz += d[2] * u;
+				} else if (entry.rawPivot) {
+					const rp = entry.rawPivot();
+					const k = (entry.fromScale - entry.toScale) * u;
+					ox += (rp[0] - piv[0]) * k;
+					oy += (rp[1] - piv[1]) * k;
+					oz += (rp[2] - piv[2]) * k;
+				}
+			}
+		}
+		return [ox, oy, oz];
+	}
+
+	/** Whether this shape can drift its `rawStepPivot()` away from `localPivot` across beats (overridden on `Group`). */
+	protected usesDynamicStepPivot(): boolean {
+		return false;
+	}
+
+	/** Default unrotated body-space pivot at step start (overridden on `Group` to follow live child center). */
+	rawStepPivot(): Vec3 {
+		return this.localPivot;
+	}
+
+	/**
+	 * Registers a body-space scale-pivot offset on `Group`s whose children move or morph away from `localPivot`.
+	 * No-op on leaf shapes (where `rawStepPivot() === localPivot` dynamically).
+	 */
+	pushScalePivotOffset(fromScale: number, toScale: number, progress: Param): boolean {
+		if (Math.abs(fromScale - toScale) <= 1e-7) return false;
+		if (!this.usesDynamicStepPivot()) return false;
+		if (this.pivotSpec !== undefined) return false;
+		this.scaleOffsets.push({
+			fromScale,
+			toScale,
+			rawPivot: () => this.rawStepPivot(),
+			progress
+		});
+		return true;
+	}
+
+	#applyTransformChain(
+		local: Vec3,
+		piv: Vec3,
+		includeIdle: boolean,
+		scaleVal = this.#scale.value,
+		scaleOff = this.currentScaleOffset(),
+		rotLimit = this.rotSteps.length
+	): Vec3 {
+		let cur: Vec3 = [
+			piv[0] + (local[0] - piv[0]) * scaleVal + scaleOff[0],
+			piv[1] + (local[1] - piv[1]) * scaleVal + scaleOff[1],
+			piv[2] + (local[2] - piv[2]) * scaleVal + scaleOff[2]
+		];
+		if (Math.abs(this.rotAngle) > 1e-7) {
+			cur = rotatePoint3D(cur, this.rotAxis, this.rotAngle, piv);
+		}
+		const n = Math.min(rotLimit, this.rotSteps.length);
+		for (let i = 0; i < n; i++) {
+			const step = this.rotSteps[i];
+			const ang = step.progress.value * step.angleRad;
+			if (Math.abs(ang) > 1e-7) {
+				cur = rotatePoint3D(cur, step.axis, ang, step.about ?? piv);
+			}
+		}
+		if (includeIdle && Math.abs(this.idleRotAngle) > 1e-7) {
+			cur = rotatePoint3D(cur, this.idleRotAxis, this.idleRotAngle, piv);
+		}
+		return cur;
+	}
+
+	#invertTransformChain(inPrePos: Vec3, piv: Vec3, scaleOff: Vec3): Vec3 {
+		let cur = inPrePos;
+		if (Math.abs(this.idleRotAngle) > 1e-7) {
+			cur = rotatePoint3D(cur, this.idleRotAxis, -this.idleRotAngle, piv);
+		}
+		for (let i = this.rotSteps.length - 1; i >= 0; i--) {
+			const step = this.rotSteps[i];
+			const ang = step.progress.value * step.angleRad;
+			if (Math.abs(ang) > 1e-7) {
+				cur = rotatePoint3D(cur, step.axis, -ang, step.about ?? piv);
+			}
+		}
+		if (Math.abs(this.rotAngle) > 1e-7) {
+			cur = rotatePoint3D(cur, this.rotAxis, -this.rotAngle, piv);
+		}
+		const s = this.#scale.value;
+		const invS = Math.abs(s) > 1e-7 ? 1 / s : 1;
+		return [
+			piv[0] + (cur[0] - scaleOff[0] - piv[0]) * invS,
+			piv[1] + (cur[1] - scaleOff[1] - piv[1]) * invS,
+			piv[2] + (cur[2] - scaleOff[2] - piv[2]) * invS
+		];
 	}
 
 	/** Evaluates `fn` with `warpFn` temporarily bypassed along `this` and its ancestor chain. */
@@ -742,53 +1006,30 @@ export class Shape {
 		return subVec(this.unwarpInParent(toWorld), this.unwarpInParent(fromWorld));
 	}
 
+	/** Default pre-position `about` pivot for `rotate`/`wiggle`: `undefined` on leaf shapes (tracks live `localPivot`), explicit step-start center on `Group`s. */
+	defaultRotAbout(): Vec3 | undefined {
+		return undefined;
+	}
+
 	/** Default pre-position `about` pivot at step start (overridden on `Group` to follow live child center). */
 	stepStartAbout(): Vec3 {
-		return this.transformLocalPrePos(this.localPivot);
+		return this.transformLocalPrePos(this.rawStepPivot());
 	}
 
-	/** Re-anchors default `Group` pivot at the start of a scale tween when safe (no-op on leaf shapes). */
-	/**
-	 * Computes per-step translation compensation so scaling this shape to `targetScale`
-	 * keeps its current step-start geometric center pinned without mutating shared pivot caches.
-	 */
-	scalePivotCompensation(_targetScale: number): Vec3 {
-		return ORIGIN;
+	/** Evaluates `local` at target `(scaleVal, scaleOff)` through the first `rotLimit` rotation steps around `piv`. */
+	applyPrePosForRestore(
+		local: Vec3,
+		piv: Vec3,
+		scaleVal: number,
+		scaleOff: Vec3,
+		rotLimit = this.rotSteps.length
+	): Vec3 {
+		return this.#applyTransformChain(local, piv, false, scaleVal, scaleOff, rotLimit);
 	}
 
-	/** Applies existing timeline rotations around their pivots (without `scale` or `position`, used by `restore`). */
-	applyExistingRotsToPivot(piv: Vec3): Vec3 {
-		let cur: Vec3 = [piv[0], piv[1], piv[2]];
-		if (Math.abs(this.rotAngle) > 1e-7) {
-			cur = rotatePoint3D(cur, this.rotAxis, this.rotAngle, piv);
-		}
-		for (const step of this.rotSteps) {
-			const ang = step.progress.value * step.angleRad;
-			if (Math.abs(ang) > 1e-7) {
-				cur = rotatePoint3D(cur, step.axis, ang, step.about ?? piv);
-			}
-		}
-		return cur;
-	}
-
-	/** Applies local `scaleVal` and timeline rotations around `localPivot` BEFORE adding `this.position`. */
-	transformLocalPrePos(local: Vec3, scaleVal = this.scale): Vec3 {
-		const piv = this.localPivot;
-		let cur: Vec3 = [
-			piv[0] + (local[0] - piv[0]) * scaleVal,
-			piv[1] + (local[1] - piv[1]) * scaleVal,
-			piv[2] + (local[2] - piv[2]) * scaleVal
-		];
-		if (Math.abs(this.rotAngle) > 1e-7) {
-			cur = rotatePoint3D(cur, this.rotAxis, this.rotAngle, piv);
-		}
-		for (const step of this.rotSteps) {
-			const ang = step.progress.value * step.angleRad;
-			if (Math.abs(ang) > 1e-7) {
-				cur = rotatePoint3D(cur, step.axis, ang, step.about ?? piv);
-			}
-		}
-		return cur;
+	/** Applies local scale, `scaleOffsets`, and timeline `rotSteps` around `localPivot` BEFORE adding `this.position`. */
+	transformLocalPrePos(local: Vec3): Vec3 {
+		return this.#applyTransformChain(local, this.localPivot, false);
 	}
 
 	/**
@@ -838,6 +1079,7 @@ export class Shape {
 			shiftY: this.shiftY,
 			shiftZ: this.shiftZ,
 			scale: this.scale,
+			scaleOffsetAtSave: this.currentScaleOffset(),
 			opacity: this.opacity,
 			presence: this.presence,
 			pivotAtSave: piv,
@@ -868,26 +1110,20 @@ export class Shape {
 	/** Applies only this shape's own local transform (without ancestor `parent` transforms). */
 	transformLocalOnly(local: Vec3, precomputedPivot?: Vec3, precomputedQuat?: Quat): Vec3 {
 		const piv = precomputedPivot ?? this.localPivot;
-		let px = piv[0] + (local[0] - piv[0]) * this.scale;
-		let py = piv[1] + (local[1] - piv[1]) * this.scale;
-		let pz = piv[2] + (local[2] - piv[2]) * this.scale;
+		const scaleOff = this.currentScaleOffset();
+		const hasScaleOff =
+			Math.abs(scaleOff[0]) > 1e-7 || Math.abs(scaleOff[1]) > 1e-7 || Math.abs(scaleOff[2]) > 1e-7;
+		let px: number;
+		let py: number;
+		let pz: number;
 
-		if (this.#hasCustomStepPivot(piv)) {
-			let cur: Vec3 = [px, py, pz];
-			if (Math.abs(this.rotAngle) > 1e-7) {
-				cur = rotatePoint3D(cur, this.rotAxis, this.rotAngle, piv);
-			}
-			for (const step of this.rotSteps) {
-				const ang = step.progress.value * step.angleRad;
-				if (Math.abs(ang) > 1e-7) {
-					cur = rotatePoint3D(cur, step.axis, ang, step.about ?? piv);
-				}
-			}
-			if (Math.abs(this.idleRotAngle) > 1e-7) {
-				cur = rotatePoint3D(cur, this.idleRotAxis, this.idleRotAngle, piv);
-			}
-			[px, py, pz] = cur;
+		if (this.#hasCustomRotPivot(piv)) {
+			[px, py, pz] = this.#applyTransformChain(local, piv, true, this.#scale.value, scaleOff);
 		} else {
+			const s = this.#scale.value;
+			px = piv[0] + (local[0] - piv[0]) * s + (hasScaleOff ? scaleOff[0] : 0);
+			py = piv[1] + (local[1] - piv[1]) * s + (hasScaleOff ? scaleOff[1] : 0);
+			pz = piv[2] + (local[2] - piv[2]) * s + (hasScaleOff ? scaleOff[2] : 0);
 			const q = precomputedQuat ?? this.localQuat;
 			const isIdentity = Math.abs(q[0]) < 1e-7 && Math.abs(q[1]) < 1e-7 && Math.abs(q[2]) < 1e-7;
 			if (!isIdentity) {
@@ -913,18 +1149,22 @@ export class Shape {
 	transformBatch(points: readonly Vec3[], precomputedPivot?: Vec3): Vec3[] {
 		const n = points.length;
 		if (n === 0) return [];
-		const s = this.scale;
+		const s = this.#scale.value;
 		const [posX, posY, posZ] = this.position;
 		const wf = this.warpFn;
 		const piv = precomputedPivot ?? this.localPivot;
-		const customStepPiv = this.#hasCustomStepPivot(piv);
-		const q = customStepPiv ? IDENTITY_QUAT : this.localQuat;
+		const scaleOff = this.currentScaleOffset();
+		const hasScaleOff =
+			Math.abs(scaleOff[0]) > 1e-7 || Math.abs(scaleOff[1]) > 1e-7 || Math.abs(scaleOff[2]) > 1e-7;
+		const customRot = this.#hasCustomRotPivot(piv);
+		const q = customRot ? IDENTITY_QUAT : this.localQuat;
 		const isIdentityRot =
-			!customStepPiv && Math.abs(q[0]) < 1e-7 && Math.abs(q[1]) < 1e-7 && Math.abs(q[2]) < 1e-7;
+			!customRot && Math.abs(q[0]) < 1e-7 && Math.abs(q[1]) < 1e-7 && Math.abs(q[2]) < 1e-7;
 
 		// Fast path: identity local transform (common for static children inside a Group/Formula!)
 		if (
 			isIdentityRot &&
+			!hasScaleOff &&
 			Math.abs(s - 1) < 1e-7 &&
 			Math.abs(posX) < 1e-7 &&
 			Math.abs(posY) < 1e-7 &&
@@ -941,12 +1181,15 @@ export class Shape {
 			const px0 = piv[0];
 			const py0 = piv[1];
 			const pz0 = piv[2];
+			const tx = posX + scaleOff[0];
+			const ty = posY + scaleOff[1];
+			const tz = posZ + scaleOff[2];
 			for (let i = 0; i < n; i++) {
 				const p = points[i];
 				ownPts[i] = [
-					px0 + (p[0] - px0) * s + posX,
-					py0 + (p[1] - py0) * s + posY,
-					pz0 + (p[2] - pz0) * s + posZ
+					px0 + (p[0] - px0) * s + tx,
+					py0 + (p[1] - py0) * s + ty,
+					pz0 + (p[2] - pz0) * s + tz
 				];
 			}
 		} else {
@@ -957,36 +1200,42 @@ export class Shape {
 		return this.parent ? this.parent.transformBatch(ownPts) : ownPts;
 	}
 
+	/**
+	 * Shared non-recursive world-to-local mapper for morph target & bridge shapes (`Curve` and `Surface`):
+	 * computes the target point cloud's pre-position center once without reading `this.localPivot`
+	 * so `pushMorphToShape` and post-`restore()` bridges never recurse on live center pivots.
+	 */
+	inverseWorldPoints(worldPts: readonly Vec3[], centerFromInParent?: (pts: Vec3[]) => Vec3): Vec3[] {
+		if (worldPts.length === 0) return [];
+		if (this.pivotSpec) {
+			return worldPts.map((p) => this.inverseTransformPoint(p, this.pivotSpec));
+		}
+		const inParentPts = worldPts.map((p) => this.unwarpInParent(p));
+		const inParentCenter = centerFromInParent
+			? centerFromInParent(inParentPts)
+			: boundsFromPoints(inParentPts).center;
+		const localCenter = subVec(inParentCenter, this.position);
+		return worldPts.map((p) => this.inverseTransformPoint(p, localCenter));
+	}
 	/** Inverts world-to-local transform (including `warpFn`, `Axes.fromStage`, and child placement). */
-	inverseTransformPoint(worldPt: Vec3): Vec3 {
+	inverseTransformPoint(worldPt: Vec3, explicitLocalPivot?: Vec3): Vec3 {
 		let inParent = this.parent ? this.parent.inverseTransformPoint(worldPt) : worldPt;
 		if (this.warpFn) {
 			inParent = invertWarp3D(this.warpFn, inParent);
 		}
-		const piv = this.localPivot;
-		let cur = subVec(inParent, this.position);
+		const piv = explicitLocalPivot ?? this.localPivot;
+		const cur = subVec(inParent, this.position);
+		const scaleOff = this.currentScaleOffset();
+		const hasScaleOff =
+			Math.abs(scaleOff[0]) > 1e-7 || Math.abs(scaleOff[1]) > 1e-7 || Math.abs(scaleOff[2]) > 1e-7;
 
-		if (this.#hasCustomStepPivot(piv)) {
-			if (Math.abs(this.idleRotAngle) > 1e-7) {
-				cur = rotatePoint3D(cur, this.idleRotAxis, -this.idleRotAngle, piv);
-			}
-			for (let i = this.rotSteps.length - 1; i >= 0; i--) {
-				const step = this.rotSteps[i];
-				const ang = step.progress.value * step.angleRad;
-				if (Math.abs(ang) > 1e-7) {
-					cur = rotatePoint3D(cur, step.axis, -ang, step.about ?? piv);
-				}
-			}
-			if (Math.abs(this.rotAngle) > 1e-7) {
-				cur = rotatePoint3D(cur, this.rotAxis, -this.rotAngle, piv);
-			}
-			cur = subVec(cur, piv);
-		} else {
-			cur = rotateByQuat(subVec(cur, piv), conjQuat(this.localQuat));
+		if (this.#hasCustomRotPivot(piv) || hasScaleOff) {
+			return this.#invertTransformChain(cur, piv, scaleOff);
 		}
 
-		const invS = Math.abs(this.scale) > 1e-7 ? 1 / this.scale : 1;
-		return addVec(scaleVec(cur, invS), piv);
+		const unrot = rotateByQuat(subVec(cur, piv), conjQuat(this.localQuat));
+		const invS = Math.abs(this.#scale.value) > 1e-7 ? 1 / this.#scale.value : 1;
+		return addVec(scaleVec(unrot, invS), piv);
 	}
 
 	/** Converts a world-space displacement vector into this shape's local coordinate space. */
@@ -1079,10 +1328,30 @@ export class Shape {
 		}
 	}
 
-	/** Active draw-time screen-facing anchor (overridden by `Curve` & `Group` to track morph target anchors). */
+	/** Declarative time-windowed screen-facing anchor steps pushed by `transformMatching` non-curve glides. */
+	readonly glideAnchorSteps: {
+		startMs: number;
+		endMs: number;
+		resolve: (base: Vec3) => Vec3;
+	}[] = [];
+
+	/** Active draw-time screen-facing anchor (overridden by `Curve`, `Surface` & `Group` to track morph target anchors). */
 	activeScreenAnchor(): Vec3 | null {
 		const owner = this.screenFacingOwner;
-		return owner ? owner.worldPosition : null;
+		if (!owner) return null;
+		const base = owner.worldPosition;
+		if (this.glideAnchorSteps.length > 0) {
+			const ms = this.owningScene?.currentTimeMs;
+			if (ms !== undefined) {
+				for (let i = this.glideAnchorSteps.length - 1; i >= 0; i--) {
+					const step = this.glideAnchorSteps[i];
+					if (ms >= step.startMs - 1e-3 && ms < step.endMs - 1e-3) {
+						return step.resolve(base);
+					}
+				}
+			}
+		}
+		return base;
 	}
 
 	/** Base WebGL `renderOrder` when rendered as a `stageSpace` or `screenFacing` overlay, else `null`. */
@@ -1235,9 +1504,13 @@ export class Shape {
 				if (idx >= 0) oldParent.children.splice(idx, 1);
 				oldParent.invalidatePivot();
 			}
+			const changedParent = item.parent !== this;
 			item.parent = this;
 			if (!this.children.includes(item)) {
 				this.children.push(item);
+			}
+			if (changedParent) {
+				item.onParentChanged();
 			}
 		}
 		return this;
@@ -1248,9 +1521,9 @@ export class Shape {
 		return this;
 	}
 
-	runUpdaters(sceneTimeSec: number, wallTimeSec: number): void {
-		for (const fn of this.updaters) fn(this, sceneTimeSec, wallTimeSec);
-		for (const sub of this.children) sub.runUpdaters(sceneTimeSec, wallTimeSec);
+	runUpdaters(sceneTimeSec: number, beatIdleSec: number): void {
+		for (const fn of this.updaters) fn(this, sceneTimeSec, beatIdleSec);
+		for (const sub of this.children) sub.runUpdaters(sceneTimeSec, beatIdleSec);
 	}
 
 	/** Flattens this shape and all descendants in draw order. */
@@ -1258,6 +1531,61 @@ export class Shape {
 		const out: Shape[] = [this];
 		for (const sub of this.children) out.push(...sub.family());
 		return out;
+	}
+
+	/**
+	 * Shared two-tween builder for all scale-changing motions (`scaleTo`, `animate.set`, `growFrom`, `pulse`):
+	 * pairs a dynamic body-space `scaleOffsets` tween with the target `Shape` property tween so moved-child
+	 * `Group`s always scale around their live child center while `this.scale` stays a direct `SignalCell`.
+	 */
+	buildScaledAnim(
+		label: string,
+		timing: MotionTiming,
+		config: {
+			returnToStart?: boolean;
+			skipShapePrepare?: boolean;
+			resolveStep: (
+				progress: Param,
+				localStartMs: number,
+				durMs: number
+			) => {
+				fromScale: number;
+				toScale: number;
+				onOffset?: (hasOffset: boolean) => void;
+			} | null;
+			shapeProps: () => Record<string, any>;
+		}
+	): AnimSpec {
+		const progress = new Param(0, { label: `${label}.offset`, min: 0, max: 1 });
+		return {
+			kind: 'group',
+			label,
+			lagRatio: 0,
+			...timing,
+			animations: [
+				{
+					kind: 'tween',
+					label: `${label}.offset`,
+					target: progress,
+					returnToStart: config.returnToStart,
+					props: onceAtStart(label, (localStartMs, durMs) => {
+						const step = config.resolveStep(progress, localStartMs, durMs);
+						if (!step) return {};
+						const hasOffset = this.pushScalePivotOffset(step.fromScale, step.toScale, progress);
+						step.onOffset?.(hasOffset);
+						return hasOffset ? { baseValue: [0, 1] } : {};
+					})
+				},
+				{
+					kind: 'tween',
+					label,
+					target: this,
+					skipPrepare: config.skipShapePrepare ?? true,
+					returnToStart: config.returnToStart,
+					props: config.shapeProps
+				}
+			]
+		};
 	}
 
 	// ---- Fluent `.animate` Builder ----
@@ -1293,20 +1621,11 @@ export class Shape {
 				},
 				...opts
 			}),
-			scaleTo: (scale: number, opts: MotionTiming = {}): AnimSpec => ({
-				kind: 'tween',
-				label: `scaleTo(${this.name})`,
-				target: this,
-				props: () => {
-					const comp = this.scalePivotCompensation(scale);
-					const p: Record<string, any> = { scale };
-					if (Math.abs(comp[0]) > 1e-7) p.x = this.x + comp[0];
-					if (Math.abs(comp[1]) > 1e-7) p.y = this.y + comp[1];
-					if (Math.abs(comp[2]) > 1e-7) p.z = this.z + comp[2];
-					return p;
-				},
-				...opts
-			}),
+			scaleTo: (scale: number, opts: MotionTiming = {}): AnimSpec =>
+				this.buildScaledAnim(`scaleTo(${this.name})`, opts, {
+					resolveStep: () => ({ fromScale: this.scale, toScale: scale }),
+					shapeProps: () => ({ scale: [this.scale, scale] })
+				}),
 			setOpacity: (opacity: number, opts: MotionTiming = {}): AnimSpec => ({
 				kind: 'tween',
 				label: `setOpacity(${this.name})`,
@@ -1317,21 +1636,34 @@ export class Shape {
 			set: (
 				props: Record<string, number | [number, number]> | (() => Record<string, any>),
 				opts: MotionTiming & { rateFunc?: RateFunc } = {}
-			): AnimSpec => ({
-				kind: 'tween',
-				label: `set(${this.name})`,
-				target: this,
-				props: () => {
+			): AnimSpec => {
+				let resolvedSnapshot: Record<string, any> | null = null;
+				const resolveOnce = () => {
+					if (resolvedSnapshot) return resolvedSnapshot;
 					const resolved = typeof props === 'function' ? props() : props;
 					for (const key of Object.keys(resolved)) {
 						if (!(key in this)) {
 							throw new Error(`Unknown property "${key}" in animate.set() on ${this.name}.`);
 						}
 					}
-					return resolved;
-				},
-				...opts
-			})
+					resolvedSnapshot = { ...resolved };
+					return resolvedSnapshot;
+				};
+				return this.buildScaledAnim(`set(${this.name})`, opts, {
+					skipShapePrepare: false,
+					resolveStep: () => {
+						const resolved = resolveOnce();
+						if (!('scale' in resolved)) return null;
+						const rawScale = resolved.scale;
+						const fromScale = Array.isArray(rawScale) ? Number(rawScale[0]) : this.scale;
+						const toScale = Array.isArray(rawScale) ? Number(rawScale[1]) : Number(rawScale);
+						return Number.isFinite(fromScale) && Number.isFinite(toScale)
+							? { fromScale, toScale }
+							: null;
+					},
+					shapeProps: () => resolveOnce()
+				});
+			}
 		};
 	}
 }
@@ -1422,9 +1754,9 @@ export class Group extends Shape {
 		return super.transformBatch(points);
 	}
 
-	override inverseTransformPoint(worldPt: Vec3): Vec3 {
+	override inverseTransformPoint(worldPt: Vec3, explicitLocalPivot?: Vec3): Vec3 {
 		if (this.#bypassOwnTransform) return worldPt;
-		return super.inverseTransformPoint(worldPt);
+		return super.inverseTransformPoint(worldPt, explicitLocalPivot);
 	}
 
 	override worldDeltaToLocal(worldDelta: Vec3): Vec3 {
@@ -1443,17 +1775,16 @@ export class Group extends Shape {
 		}
 	}
 
-	override stepStartAbout(): Vec3 {
-		const piv = this.pivotSpec ?? this.liveRawPivot();
-		return this.transformLocalPrePos(piv);
+	protected override usesDynamicStepPivot(): boolean {
+		return true;
 	}
 
-	override scalePivotCompensation(targetScale: number): Vec3 {
-		if (this.pivotSpec !== undefined) return ORIGIN;
-		const livePiv = this.liveRawPivot();
-		const pre0 = this.transformLocalPrePos(livePiv, this.scale);
-		const pre1 = this.transformLocalPrePos(livePiv, targetScale);
-		return [pre0[0] - pre1[0], pre0[1] - pre1[1], pre0[2] - pre1[2]];
+	override defaultRotAbout(): Vec3 | undefined {
+		return this.stepStartAbout();
+	}
+
+	override rawStepPivot(): Vec3 {
+		return this.pivotSpec ?? this.liveRawPivot();
 	}
 
 	/**

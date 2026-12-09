@@ -7,7 +7,13 @@
 	 */
 	import { untrack, type Snippet } from 'svelte';
 	import type { Palette, Scene } from '$lib/engine';
-	import { getDeckContext, hasDeckContext, setDeckContext } from './deck-context.ts';
+	import {
+		collectVisibleMathML,
+		getDeckContext,
+		hasDeckContext,
+		setDeckContext,
+		type MathMLCacheState
+	} from './deck-context.ts';
 	import {
 		DEFAULT_ENDPOINTS,
 		customRoleCssVars,
@@ -56,14 +62,21 @@
 		scene.shapes.flatMap((s) => s.family()).filter((n) => typeof n.accessibleLabel === 'function')
 	);
 
+	let mathCache: MathMLCacheState | undefined;
 	const visibleMathML = $derived.by((): { id: number; mml: string }[] => {
-		void scene.currentTimeMs;
-		const out: { id: number; mml: string }[] = [];
-		for (const node of mathNodes) {
-			const mml = node.accessibleMathML?.();
-			if (mml) out.push({ id: node.id, mml });
+		void scene;
+		if (insideDeck && deckCtx.getMathSyncTick) {
+			void deckCtx.getMathSyncTick();
+			void deckCtx.getPhaseState?.()?.beatIndex;
+			if (scene.hasIdleHandlers) {
+				void Math.floor(scene.beatIdleSec * 4);
+			}
+		} else {
+			void scene.currentTimeMs;
+			void Math.floor(scene.beatIdleSec * 4);
 		}
-		return out;
+		mathCache = untrack(() => collectVisibleMathML(mathNodes, mathCache));
+		return mathCache.items;
 	});
 
 	// ---- Throttled Polite Live Region (once per beat visit, after 300ms scroll stillness) ----
