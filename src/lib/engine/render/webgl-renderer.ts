@@ -5,9 +5,9 @@
  * - Reusable by both `$lib/ui` (`<WebGLLayer>`) in the browser and a headless 60fps Video Exporter.
  */
 import * as THREE from 'three';
-import { mixRgb, type ColorRole, type Palette, type Rgb, type Vec3 } from './math.ts';
-import type { Scene } from './scene.svelte.ts';
-import type { Shape, WebGLFrameContext, WebGLSyncHandle } from './shape.svelte.ts';
+import { mixRgb, type ColorRole, type Palette, type Rgb, type Vec3 } from '../core/math.ts';
+import type { Scene } from '../core/scene.svelte.ts';
+import type { Shape, WebGLFrameContext, WebGLSyncHandle } from '../shapes/shape.svelte.ts';
 
 export type WebGLStageController = {
 	renderFrame(): void;

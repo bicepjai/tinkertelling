@@ -4,7 +4,7 @@
 	 * Zero per-object type branches, zero text metrics, zero hardcoded colors.
 	 */
 	import type { ColorRole, OverlayPath, Palette, Rgb, Scene } from '$lib/engine';
-	import { DEFAULT_ENDPOINTS } from './palette.ts';
+	import { DEFAULT_ENDPOINTS } from '../theme/palette.ts';
 
 	let {
 		scene,

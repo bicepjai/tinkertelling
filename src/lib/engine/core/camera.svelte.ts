@@ -7,7 +7,7 @@
  */
 import { SignalCell } from './compile-batch.svelte.ts';
 import { boxCorners, clamp, mergeBounds, type Bounds3D, type Vec3 } from './math.ts';
-import type { Shape } from './shape.svelte.ts';
+import type { Shape } from '../shapes/shape.svelte.ts';
 
 export type CameraPose = {
 	x: number;

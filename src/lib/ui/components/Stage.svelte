@@ -12,14 +12,14 @@
 		hasDeckContext,
 		setDeckContext,
 		type MathMLCacheState
-	} from './deck-context.ts';
-	import { resolveStageVisibleMathML } from './deck-sync.svelte.ts';
+	} from '../core/deck-context.ts';
+	import { resolveStageVisibleMathML } from '../core/deck-sync.svelte.ts';
 	import {
 		DEFAULT_ENDPOINTS,
 		customRoleCssVars,
 		readThemeEndpoints,
 		withSceneRoles
-	} from './palette.ts';
+	} from '../theme/palette.ts';
 	import VectorOverlay from './VectorOverlay.svelte';
 	import WebGLLayer from './WebGLLayer.svelte';
 

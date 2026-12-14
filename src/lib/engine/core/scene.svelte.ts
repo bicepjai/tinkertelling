@@ -15,8 +15,8 @@ import { Camera, type CameraPose } from './camera.svelte.ts';
 import { flushCompileBatch, SignalCell, withCompileBatch } from './compile-batch.svelte.ts';
 import { clamp, type Bounds3D, type CustomRoleSpec, type Vec3 } from './math.ts';
 import { Param } from './param.svelte.ts';
-import { smooth, type RateFunc } from './rate-functions.ts';
-import { Shape, type RenderTier } from './shape.svelte.ts';
+import { smooth, type RateFunc } from '../motion/rate-functions.ts';
+import { Shape, type RenderTier } from '../shapes/shape.svelte.ts';
 import {
 	DEFAULT_RUN_TIME,
 	compileToTimeline,

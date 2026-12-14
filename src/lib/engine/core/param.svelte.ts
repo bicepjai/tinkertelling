@@ -9,7 +9,7 @@
  *     so exploratory tinkering never leaks into subsequent beats.
  */
 import { SignalCell } from './compile-batch.svelte.ts';
-import type { RateFunc } from './rate-functions.ts';
+import type { RateFunc } from '../motion/rate-functions.ts';
 import type { AnimSpec } from './timeline.ts';
 
 export type ParamOptions = {

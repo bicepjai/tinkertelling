@@ -7,7 +7,7 @@
 	 */
 	import type { Scene } from '$lib/engine';
 	import type { TinkerControl } from '$lib/story';
-	import { UI_DEFAULTS, type MobileCardZone, type TinkerPlace } from './deck-context.ts';
+	import { UI_DEFAULTS, type MobileCardZone, type TinkerPlace } from '../core/deck-context.ts';
 	import TinkerPanel from './TinkerPanel.svelte';
 
 	type Props = {

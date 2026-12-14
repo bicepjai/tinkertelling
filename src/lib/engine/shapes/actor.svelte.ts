@@ -8,7 +8,13 @@
  * and scrub-seeking.
  */
 import { Curve, type CurveStyle } from './curve.svelte.ts';
-import { ORIGIN, boundsFromPoints, type ColorRole, type PathPiece, type Vec3 } from './math.ts';
+import {
+	ORIGIN,
+	boundsFromPoints,
+	type ColorRole,
+	type PathPiece,
+	type Vec3
+} from '../core/math.ts';
 import { Group, Shape, type ShapeStyle } from './shape.svelte.ts';
 import { parseRawSvgPath, svgPathPoints } from './shapes.svelte.ts';
 

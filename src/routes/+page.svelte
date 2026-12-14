@@ -288,7 +288,7 @@
 				can pause at any beat to scrub frames or vary the parameters directly on the stage.
 			</p>
 			<div class="cta-row">
-				<a class="cta-primary" href={resolve('/engine')}>Explore the Engine →</a>
+				<a class="cta-primary" href={resolve('/tinkertales/engine')}>Explore the Engine →</a>
 				<a class="cta-secondary" href={resolve('/tinkertales')}>Browse Tinkertales</a>
 			</div>
 		</header>

@@ -10,7 +10,7 @@
 	import type { Story } from '$lib/story';
 	import Beat from './Beat.svelte';
 	import Callout from './Callout.svelte';
-	import { resolveStoryUI, type DeckLayoutMode, type StoryUIConfig } from './deck-context.ts';
+	import { resolveStoryUI, type DeckLayoutMode, type StoryUIConfig } from '../core/deck-context.ts';
 	import Deck from './Deck.svelte';
 	import StageAttach from './StageAttach.svelte';
 

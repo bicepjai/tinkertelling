@@ -18,7 +18,7 @@
 		type BeatZone,
 		type MobileCardZone,
 		type TinkerPlace
-	} from './deck-context.ts';
+	} from '../core/deck-context.ts';
 
 	type Props = {
 		id: string;

@@ -6,8 +6,8 @@
  * Zero hex literals — all colors come from semantic `ColorRole`s.
  */
 import * as THREE from 'three';
-import type { Camera } from './camera.svelte.ts';
-import { SignalCell } from './compile-batch.svelte.ts';
+import type { Camera } from '../core/camera.svelte.ts';
+import { SignalCell } from '../core/compile-batch.svelte.ts';
 import { Curve, type CurveStyle } from './curve.svelte.ts';
 import {
 	DEFAULT_SAMPLES,
@@ -37,7 +37,7 @@ import {
 	type PathSet,
 	type Rgb,
 	type Vec3
-} from './math.ts';
+} from '../core/math.ts';
 import {
 	Group,
 	Shape,

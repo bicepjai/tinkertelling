@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three';
 import { Line2 } from 'three/addons/lines/Line2.js';
-import { SignalCell } from './compile-batch.svelte.ts';
+import { SignalCell } from '../core/compile-batch.svelte.ts';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import {
@@ -32,7 +32,7 @@ import {
 	type PathPiece,
 	type PathSet,
 	type Vec3
-} from './math.ts';
+} from '../core/math.ts';
 import {
 	Shape,
 	arePointCloudsCongruent,

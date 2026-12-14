@@ -1,15 +1,15 @@
 /**
  * `$lib/ui`: Web UI player, per-beat Beat/Tinker card configuration, responsive Desktop/Mobile
- * (`920px`) layout, typography (`src/lib/ui/typography.css`), and theme palettes.
+ * (`920px`) layout, typography (`src/lib/ui/theme/typography.css`), and theme palettes.
  */
-export { default as StoryPlayer } from './StoryPlayer.svelte';
-export { default as Deck } from './Deck.svelte';
-export { default as Beat } from './Beat.svelte';
-export { default as Stage } from './Stage.svelte';
-export { default as StageAttach } from './StageAttach.svelte';
-export { default as Callout } from './Callout.svelte';
-export { default as DockRight } from './DockRight.svelte';
-export { default as Scrubber } from './Scrubber.svelte';
+export { default as StoryPlayer } from './components/StoryPlayer.svelte';
+export { default as Deck } from './components/Deck.svelte';
+export { default as Beat } from './components/Beat.svelte';
+export { default as Stage } from './components/Stage.svelte';
+export { default as StageAttach } from './components/StageAttach.svelte';
+export { default as Callout } from './components/Callout.svelte';
+export { default as DockRight } from './components/DockRight.svelte';
+export { default as Scrubber } from './components/Scrubber.svelte';
 export {
 	MAX_TINKER_CONTROLS,
 	SHELL_LAYOUT,
@@ -31,7 +31,7 @@ export {
 	type StoryUIConfig,
 	type TinkerCardUIConfig,
 	type TinkerPlace
-} from './deck-context.ts';
+} from './core/deck-context.ts';
 export {
 	DEFAULT_ENDPOINTS,
 	ROLE_PRESETS,
@@ -40,7 +40,7 @@ export {
 	readThemeEndpoints,
 	withSceneRoles,
 	type ThemeEndpoints
-} from './palette.ts';
+} from './theme/palette.ts';
 export {
 	TINKER_PLAY_DWELL_SEC,
 	UNWIND_OVERLAP_PX,
@@ -60,4 +60,4 @@ export {
 	type PhaseKind,
 	type ScrollBeatInput,
 	type ScrollPhaseTable
-} from './scroll-phases.ts';
+} from './core/scroll-phases.ts';

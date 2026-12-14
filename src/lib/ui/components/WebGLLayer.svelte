@@ -3,7 +3,7 @@
 	 * `WebGLLayer`: Thin Svelte wrapper mounting `$lib/engine`'s `mountSceneWebGL`.
 	 */
 	import { mountSceneWebGL, type Palette, type Scene } from '$lib/engine';
-	import { DEFAULT_ENDPOINTS } from './palette.ts';
+	import { DEFAULT_ENDPOINTS } from '../theme/palette.ts';
 
 	let {
 		scene,

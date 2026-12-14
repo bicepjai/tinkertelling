@@ -31,7 +31,7 @@ import {
 	type CompiledFormulaPart,
 	type CompiledFormulaPayload,
 	type Point2D
-} from './engine/glyph-path.ts';
+} from './engine/shapes/glyph-path.ts';
 
 type LiteAdaptorInstance = ReturnType<typeof liteAdaptor>;
 type LiteNode = Parameters<LiteAdaptorInstance['kind']>[0];
@@ -45,7 +45,7 @@ const MATHJAX_VERSION = String(mathjax.version ?? '3');
 const COMPILER_CODE_HASH = (() => {
 	try {
 		const selfPath = fileURLToPath(import.meta.url);
-		const parserPath = path.join(path.dirname(selfPath), 'engine/glyph-path.ts');
+		const parserPath = path.join(path.dirname(selfPath), 'engine/shapes/glyph-path.ts');
 		const h = crypto.createHash('sha1');
 		if (fs.existsSync(selfPath)) h.update(fs.readFileSync(selfPath));
 		if (fs.existsSync(parserPath)) h.update(fs.readFileSync(parserPath));
@@ -818,8 +818,8 @@ export function transformFormulaSource(
 	const normCleanId = cleanId.replace(/\\/g, '/');
 	if (
 		normCleanId.includes('node_modules') ||
-		normCleanId.endsWith('/lib/engine/formula.svelte.ts') ||
-		normCleanId.endsWith('/lib/engine/glyph-path.ts') ||
+		normCleanId.endsWith('/lib/engine/shapes/formula.svelte.ts') ||
+		normCleanId.endsWith('/lib/engine/shapes/glyph-path.ts') ||
 		normCleanId.endsWith('/lib/vite-formula-plugin.ts')
 	) {
 		return null;

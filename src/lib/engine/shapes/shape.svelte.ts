@@ -8,7 +8,7 @@
  *  - Zero DOM/HTML measurement, zero hex color strings, and zero CSS layout constants live here.
  */
 import type * as THREE from 'three';
-import { SignalCell } from './compile-batch.svelte.ts';
+import { SignalCell } from '../core/compile-batch.svelte.ts';
 import {
 	DOWN,
 	IDENTITY_QUAT,
@@ -39,11 +39,11 @@ import {
 	type Quat,
 	type Rgb,
 	type Vec3
-} from './math.ts';
-import { perspectiveScale, type Camera } from './camera.svelte.ts';
-import { Param } from './param.svelte.ts';
-import type { RateFunc } from './rate-functions.ts';
-import { onceAtStart, type AnimSpec, type MotionTiming } from './timeline.ts';
+} from '../core/math.ts';
+import { perspectiveScale, type Camera } from '../core/camera.svelte.ts';
+import { Param } from '../core/param.svelte.ts';
+import type { RateFunc } from '../motion/rate-functions.ts';
+import { onceAtStart, type AnimSpec, type MotionTiming } from '../core/timeline.ts';
 
 /** Viewer-controlled fidelity tier (`'mobile'` compact viewport, `'desktop'` full viewport, `'video'` offline export). */
 export type RenderTier = 'mobile' | 'desktop' | 'video';

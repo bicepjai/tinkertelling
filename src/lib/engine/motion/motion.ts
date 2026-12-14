@@ -12,7 +12,7 @@
  *  - `recolor`, `restore`, and `transformMatching` stay 100% scrub-safe.
  *  - `moveAlong` is strictly scoped to its `[startMs, endMs]` window.
  */
-import { Curve } from './curve.svelte.ts';
+import { Curve } from '../shapes/curve.svelte.ts';
 import {
 	OUT,
 	conjQuat,
@@ -26,8 +26,8 @@ import {
 	type PathInput,
 	type Quat,
 	type Vec3
-} from './math.ts';
-import { Param } from './param.svelte.ts';
+} from '../core/math.ts';
+import { Param } from '../core/param.svelte.ts';
 import { linear, smooth, type RateFunc } from './rate-functions.ts';
 import {
 	Group,
@@ -38,9 +38,9 @@ import {
 	type MorphTierOptions,
 	type MorphableShape,
 	type SavedShapeState
-} from './shape.svelte.ts';
-import { Solid, Surface } from './surface.svelte.ts';
-import { onceAtStart, type AnimSpec, type MotionTiming, type TweenSpec } from './timeline.ts';
+} from '../shapes/shape.svelte.ts';
+import { Solid, Surface } from '../shapes/surface.svelte.ts';
+import { onceAtStart, type AnimSpec, type MotionTiming, type TweenSpec } from '../core/timeline.ts';
 
 function progressStep(
 	label: string,

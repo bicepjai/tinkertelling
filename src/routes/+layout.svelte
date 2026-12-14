@@ -81,17 +81,13 @@
 	const navItems = [
 		{ href: resolve('/'), label: 'Home' },
 		{ href: resolve('/tinkertales'), label: 'Tinkertales' },
-		{ href: resolve('/engine'), label: 'Engine' },
+		{ href: resolve('/tinkertales/engine'), label: 'Engine' },
 		{ href: resolve('/about'), label: 'About' }
 	];
 
-	const engineHref = resolve('/engine');
-	const sampleHref = resolve('/sample');
 	const talesPrefix = `${resolve('/tinkertales')}/`;
 	const isLesson = $derived(
-		page.url.pathname.startsWith(engineHref) ||
-			page.url.pathname.startsWith(sampleHref) ||
-			page.url.pathname.startsWith(talesPrefix)
+		page.url.pathname.startsWith(talesPrefix) && page.url.pathname !== talesPrefix
 	);
 
 	let menuOpen = $state(false);
@@ -220,7 +216,7 @@
 			<div class="footer-links">
 				<a href={resolve('/')}>Home</a>
 				<a href={resolve('/tinkertales')}>Tinkertales</a>
-				<a href={resolve('/engine')}>Engine</a>
+				<a href={resolve('/tinkertales/engine')}>Engine</a>
 				<a href={resolve('/about')}>About</a>
 			</div>
 		</div>

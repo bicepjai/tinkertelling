@@ -10,7 +10,7 @@
  *   and a pinned decimal point so changing values never jitter.
  */
 import * as THREE from 'three';
-import { boundsFromPoints, clamp, type Bounds3D, type ColorRole, type Vec3 } from './math.ts';
+import { boundsFromPoints, clamp, type Bounds3D, type ColorRole, type Vec3 } from '../core/math.ts';
 import { Curve, triangulateCurvePieces } from './curve.svelte.ts';
 import {
 	STAGE_UNITS_PER_EM,
@@ -18,7 +18,7 @@ import {
 	type CompiledFormulaPart,
 	type CompiledFormulaPayload
 } from './glyph-path.ts';
-import { Param } from './param.svelte.ts';
+import { Param } from '../core/param.svelte.ts';
 import {
 	Group,
 	Shape,

@@ -3,9 +3,9 @@ import {
 	SignalCell,
 	flushCompileBatch,
 	withCompileBatch
-} from '../src/lib/engine/compile-batch.svelte.ts';
-import { Param } from '../src/lib/engine/param.svelte.ts';
-import type { Scene } from '../src/lib/engine/scene.svelte.ts';
+} from '../src/lib/engine/core/compile-batch.svelte.ts';
+import { Param } from '../src/lib/engine/core/param.svelte.ts';
+import type { Scene } from '../src/lib/engine/core/scene.svelte.ts';
 import { mountRealDeck } from './__real-deck.svelte.ts';
 import { mountRealStage } from './__real-stage.svelte.ts';
 

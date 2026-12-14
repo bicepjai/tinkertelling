@@ -7,7 +7,7 @@
 	 *   stage live region announces explanatory marks once per beat visit after scrolling settles.
 	 */
 	import { clamp, type ColorRole, type Shape, type Vec3 } from '$lib/engine';
-	import { SHELL_LAYOUT, UI_DEFAULTS, getDeckContext } from './deck-context.ts';
+	import { SHELL_LAYOUT, UI_DEFAULTS, getDeckContext } from '../core/deck-context.ts';
 
 	type Props = {
 		of: Shape | Vec3 | (() => Vec3);

@@ -15,7 +15,7 @@
 
 	<p class="empty-note">
 		No Tinkertales are published yet. In the meantime, explore the interactive stage in the
-		<a href={resolve('/engine')}>Engine walkthrough</a>.
+		<a href={resolve('/tinkertales/engine')}>Engine walkthrough</a>.
 	</p>
 </section>
 

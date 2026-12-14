@@ -27,7 +27,7 @@
    - **Never** mention third-party implementation libraries (`Three.js`, `Anime.js`, `WebGL`, `Mobject`, `VMobject`) in `<Beat>` cards. Follow `.claude/tropes.md` if present for writing tone and prose quality.
 5. **Motivated Moves & Zero UI/Story Slop:**
    - **Every camera move and motion verb must be mathematically motivated:** Only pitch, yaw, zoom, or animate with `moveCamera`, `frameCamera`, `rotate`, `wiggle`, `flash`, or `onIdle` when revealing real geometry or a state transition (e.g., pitching into 3D as a 1D curve extrudes into a surface). Never add unmotivated camera orbits or `wiggle()` flourishes just to make a beat look busy.
-   - **Do NOT cargo-cult `/engine`'s API furniture into real `/tinkertales/<slug>` stories:** `/engine` (`src/routes/engine/story.svelte.ts`) displays `code` pills and API-list `section` headers *only* because it is the interactive API reference. In real Tinkertales:
+   - **Do NOT cargo-cult `/tinkertales/engine`'s API furniture into real `/tinkertales/<slug>` Tinkertales:** `/tinkertales/engine` (`src/routes/tinkertales/engine/story.svelte.ts`) displays `code` pills and API-list `section` headers *only* because it is the interactive API reference. In real Tinkertales:
      - Leave `code` unset on beats (typeset all equations directly on the stage via `Formula(String.raw\`...\`)`).
      - Leave `tinkerPrompt` unset whenever slider/toggle labels already speak for themselves; include `tinkerPrompt` only when posing a genuine "what-if" question or invariant test.
      - Use `section` / `kicker` only for real historical or structural context (e.g., `"Riemann · 1859"`), never decorative monospace eyebrows, fake telemetry badges, emojis, or UI-chrome narration.
@@ -41,7 +41,7 @@
 
 ## 2. Complete `$lib` Public API Reference
 
-See [`src/routes/engine/scene.svelte.ts`](./src/routes/engine/scene.svelte.ts), [`src/routes/engine/story.svelte.ts`](./src/routes/engine/story.svelte.ts), [`src/routes/engine/ui-config.ts`](./src/routes/engine/ui-config.ts), and [`src/routes/engine/+page.svelte`](./src/routes/engine/+page.svelte) for a working reference exercising the full API.
+See [`src/routes/tinkertales/engine/scene.svelte.ts`](./src/routes/tinkertales/engine/scene.svelte.ts), [`src/routes/tinkertales/engine/story.svelte.ts`](./src/routes/tinkertales/engine/story.svelte.ts), [`src/routes/tinkertales/engine/ui-config.ts`](./src/routes/tinkertales/engine/ui-config.ts), and [`src/routes/tinkertales/engine/+page.svelte`](./src/routes/tinkertales/engine/+page.svelte) for a working reference exercising the full API.
 
 ### A. Core Scene, Beats & Parameters (`$lib/engine`)
 | API | Usage |
@@ -94,15 +94,17 @@ See [`src/routes/engine/scene.svelte.ts`](./src/routes/engine/scene.svelte.ts), 
 
 ### D. Story Contract (`$lib/story`) & Web UI (`$lib/ui`)
 - **`defineStory({ title, kicker?, scene, paperMix?, idle?, beats, attaches?, callouts? })`** (`$lib/story`): Pure TypeScript Story definition (zero Svelte/DOM/CSS/fonts/screen-zones) ready for both Web UI and future Video export.
-- **`<StoryPlayer {story} ui={...} />`** (`$lib/ui`): Renders any `Story` interactively across Desktop (`>= 920px`) and Mobile (`< 920px`), with per-beat configurable Beat & Tinker cards (`StoryUIConfig`) and typography isolated in `src/lib/ui/typography.css`.
+- **`<StoryPlayer {story} ui={...} />`** (`$lib/ui`): Renders any `Story` interactively across Desktop (`>= 920px`) and Mobile (`< 920px`), with per-beat configurable Beat & Tinker cards (`StoryUIConfig`) and typography isolated in `src/lib/ui/theme/typography.css`.
 - Low-level `$lib/ui` primitives (`<Deck>`, `<Beat>`, `<Stage>`, `<StageAttach>`, `<Callout>`) remain available when needed.
 
 ---
 
-## 3. How to Add a New Tinkertale
+## 3. How to Add a New Story (`src/routes/tinkertales/<slug>/`)
 
 ```text
 src/routes/tinkertales/<slug>/
+├── DESIGN.md          ONLY ASCII block diagrams explaining the story arc, persistent morphing objects & Params
+├── README.md          Detailed written story spec: historical/math intent, beat-by-beat narrative & Tinker goals
 ├── (optional) *.ts    Custom procedural geometry, point/grid generators & Actor rigs
 ├── scene.svelte.ts    ONLY $lib/engine — builds Shapes/Actors + bespoke morphs (or relies on Engine RenderTier defaults)
 ├── story.svelte.ts    ONLY $lib/story  — defineStory({ beats, attaches, callouts }) (0 Svelte · 0 DOM · 0 screen zones)
@@ -110,17 +112,16 @@ src/routes/tinkertales/<slug>/
 └── +page.svelte       <StoryPlayer {story} {ui} />
 ```
 
-1. Create files in `src/routes/tinkertales/<slug>/`:
+1. Create a folder in `src/routes/tinkertales/<slug>/`:
+   - **`DESIGN.md`**: Pure ASCII block diagrams of the story's visual progression, persistent morphing objects/Actors, camera transitions, and Tinker parameters (zero prose essays).
+   - **`README.md`**: Full written companion detailing the story's concept, historical papers/experiments, beat-by-beat breakdown, equations, and interactive Tinker goals.
    - **`scene.svelte.ts`** *(+ optional tale helper `.ts` files)*: Builds `Scene`, `Param`s, `Shape`s, custom `Actor`s, and `scene.beat(...)` / `scene.play(...)` steps using **ONLY `$lib/engine`**. When a transition needs a custom hero morph (or per-tier tuning via `{ tiers, samplesByTier }`), author it here; otherwise omit custom morph math and let `$lib/engine`'s active `RenderTier` (`'mobile' | 'desktop' | 'video'`) fallback run.
    - **`story.svelte.ts`**: Calls `defineStory(...)` from **`$lib/story`** pairing beats with narrative prose, `tinker` `Param` controls, `attaches`, and `callouts` (**zero `$lib/ui` / zero Svelte / zero screen zones**).
    - **`+page.svelte`** *(+ optional `ui-config.ts`)*: Thin wrapper importing `{ StoryPlayer } from '$lib/ui'` and mounting `<StoryPlayer {story} ui={...} />`.
-2. Link the new Tinkertale card on `src/routes/tinkertales/+page.svelte` (using `resolve('/tinkertales/<slug>')`).
-3. Run ALL FOUR verification checks before finishing:
+2. Link the new story card on `src/routes/tinkertales/+page.svelte` (using `resolve('/tinkertales/<slug>')`).
+3. Run `./scripts/code_quality.sh` (runs Prettier auto-format + `format:check` + `svelte-check` + `knip` + `npm test` + `npm run build` in one command) before finishing:
    ```sh
-   npm run format:check
-   npm run check
-   npm test
-   npm run build
+   ./scripts/code_quality.sh
    ```
 
 ---

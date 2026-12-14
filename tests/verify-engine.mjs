@@ -148,23 +148,23 @@ async function loadClientCompiledRunesProbe({ engine, storyLib }) {
 		`const s = globalThis.__tkProbeLibs.storyLib;\nexport const validateTinkerTargets = s.validateTinkerTargets;\n`
 	);
 
-	const deckCtxUrl = toTsDataModule('src/lib/ui/deck-context.ts', {
+	const deckCtxUrl = toTsDataModule('src/lib/ui/core/deck-context.ts', {
 		'$lib/engine': engineShimUrl,
 		'$lib/story': storyShimUrl
 	});
-	const paletteUrl = toTsDataModule('src/lib/ui/palette.ts', {
+	const paletteUrl = toTsDataModule('src/lib/ui/theme/palette.ts', {
 		'$lib/engine': engineShimUrl
 	});
-	const scrollPhasesUrl = toTsDataModule('src/lib/ui/scroll-phases.ts', {
+	const scrollPhasesUrl = toTsDataModule('src/lib/ui/core/scroll-phases.ts', {
 		'$lib/engine': engineShimUrl,
 		'./deck-context.ts': deckCtxUrl
 	});
-	const dsUrl = toDataModule('src/lib/ui/deck-sync.svelte.ts', {
+	const dsUrl = toDataModule('src/lib/ui/core/deck-sync.svelte.ts', {
 		'$lib/engine': engineShimUrl,
 		'./deck-context.ts': deckCtxUrl
 	});
 
-	const stageParts = splitComponentScript('src/lib/ui/Stage.svelte');
+	const stageParts = splitComponentScript('src/lib/ui/components/Stage.svelte');
 	let stageTemplateRendersMathML = false;
 	walkSvelteAst(stageParts.svelteAst.fragment, (n) => {
 		if (
@@ -196,12 +196,12 @@ async function loadClientCompiledRunesProbe({ engine, storyLib }) {
 	const realStageUrl = toRunesDataModuleFromSource(realStageTs, stageParts.abs, {
 		'./__tk-internal-ctx.js': internalClientUrl,
 		'$lib/engine': engineShimUrl,
-		'./deck-context.ts': deckCtxUrl,
-		'./deck-sync.svelte.ts': dsUrl,
-		'./palette.ts': paletteUrl
+		'../core/deck-context.ts': deckCtxUrl,
+		'../core/deck-sync.svelte.ts': dsUrl,
+		'../theme/palette.ts': paletteUrl
 	});
 
-	const deckParts = splitComponentScript('src/lib/ui/Deck.svelte');
+	const deckParts = splitComponentScript('src/lib/ui/components/Deck.svelte');
 	let hasStageChild = false;
 	let dockOnInteractExpr = null;
 	let scrubberTogglePlayExpr = null;
@@ -258,19 +258,19 @@ async function loadClientCompiledRunesProbe({ engine, storyLib }) {
 		'$app/navigation': appNavUrl,
 		'$app/state': appStateUrl,
 		'$lib/engine': engineShimUrl,
-		'./deck-context.ts': deckCtxUrl,
-		'./deck-sync.svelte.ts': dsUrl,
-		'./palette.ts': paletteUrl,
-		'./scroll-phases.ts': scrollPhasesUrl
+		'../core/deck-context.ts': deckCtxUrl,
+		'../core/deck-sync.svelte.ts': dsUrl,
+		'../theme/palette.ts': paletteUrl,
+		'../core/scroll-phases.ts': scrollPhasesUrl
 	});
 
-	const cbUrl = toDataModule('src/lib/engine/compile-batch.svelte.ts');
-	const paramUrl = toDataModule('src/lib/engine/param.svelte.ts', {
+	const cbUrl = toDataModule('src/lib/engine/core/compile-batch.svelte.ts');
+	const paramUrl = toDataModule('src/lib/engine/core/param.svelte.ts', {
 		'./compile-batch.svelte.ts': cbUrl
 	});
 	const probeUrl = toDataModule('tests/runes-probe.svelte.ts', {
-		'../src/lib/engine/compile-batch.svelte.ts': cbUrl,
-		'../src/lib/engine/param.svelte.ts': paramUrl,
+		'../src/lib/engine/core/compile-batch.svelte.ts': cbUrl,
+		'../src/lib/engine/core/param.svelte.ts': paramUrl,
 		'./__real-deck.svelte.ts': realDeckUrl,
 		'./__real-stage.svelte.ts': realStageUrl
 	});
@@ -1024,15 +1024,15 @@ for (const file of [
 	);
 }
 
-// Verify all @fontsource imports and --font-* declarations live strictly in src/lib/ui/typography.css
+// Verify all @fontsource imports and --font-* declarations live strictly in src/lib/ui/theme/typography.css
 {
-	const typoPath = path.join(root, 'src/lib/ui/typography.css');
-	assert.ok(fs.existsSync(typoPath), 'Missing src/lib/ui/typography.css');
+	const typoPath = path.join(root, 'src/lib/ui/theme/typography.css');
+	assert.ok(fs.existsSync(typoPath), 'Missing src/lib/ui/theme/typography.css');
 	const appCss = fs.readFileSync(path.join(root, 'src/app.css'), 'utf8');
 	assert.equal(
 		/@fontsource|--font-(?:display|body|prose|code|mono)\s*:/.test(appCss),
 		false,
-		'Font imports and --font-* definitions must live strictly inside src/lib/ui/typography.css, not src/app.css'
+		'Font imports and --font-* definitions must live strictly inside src/lib/ui/theme/typography.css, not src/app.css'
 	);
 }
 console.log(
@@ -1082,7 +1082,9 @@ console.log(
 	}
 
 	for (const layerFile of ['WebGLLayer.svelte', 'VectorOverlay.svelte']) {
-		const src = stripComments(fs.readFileSync(path.join(root, 'src/lib/ui', layerFile), 'utf8'));
+		const src = stripComments(
+			fs.readFileSync(path.join(root, 'src/lib/ui/components', layerFile), 'utf8')
+		);
 		assert.equal(
 			MARKUP_HEX_RE.test(src) ||
 				/\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lch|lab)\s*\(\s*[\d.]/.test(src),
@@ -1095,10 +1097,42 @@ console.log(
 	'✓ Lesson & Tinkertale routes strictly use $lib API (zero raw three/animejs/canvas/hex)'
 );
 
-// 1b. Static check: `/engine` showcase exercises every public class, generator, rateFunc & verb
+// 1b. Static check: every story under `src/routes/tinkertales/<slug>/` ships `DESIGN.md` + `README.md` + story files,
+// and `/tinkertales/engine` showcase exercises every public class, generator, rateFunc & verb
 // (strip comments and import statements so unused imports or doc mentions cannot pass)
 {
-	const rawShowcase = fs.readFileSync(path.join(root, 'src/routes/engine/scene.svelte.ts'), 'utf8');
+	const talesRoot = path.join(root, 'src/routes/tinkertales');
+	assert.ok(
+		fs.existsSync(path.join(talesRoot, 'DESIGN.md')),
+		'Missing src/routes/tinkertales/DESIGN.md'
+	);
+	const storySlugs = fs
+		.readdirSync(talesRoot, { withFileTypes: true })
+		.filter((d) => d.isDirectory());
+	assert.ok(
+		storySlugs.length > 0,
+		'Expected at least one story folder under src/routes/tinkertales/'
+	);
+	for (const entry of storySlugs) {
+		const slugDir = path.join(talesRoot, entry.name);
+		for (const reqFile of [
+			'DESIGN.md',
+			'README.md',
+			'scene.svelte.ts',
+			'story.svelte.ts',
+			'+page.svelte'
+		]) {
+			assert.ok(
+				fs.existsSync(path.join(slugDir, reqFile)),
+				`Story folder src/routes/tinkertales/${entry.name}/ must include ${reqFile}`
+			);
+		}
+	}
+
+	const rawShowcase = fs.readFileSync(
+		path.join(root, 'src/routes/tinkertales/engine/scene.svelte.ts'),
+		'utf8'
+	);
 	const showcaseSrc = rawShowcase
 		.replace(/\/\*[\s\S]*?\*\//g, '')
 		.replace(/\/\/[^\n]*/g, '')
@@ -1132,7 +1166,7 @@ console.log(
 	for (const cls of requiredClasses) {
 		assert.ok(
 			new RegExp(`\\bnew\\s+${cls}\\s*\\(`).test(showcaseSrc),
-			`Class "${cls}" must be instantiated via "new ${cls}(...)" in src/routes/engine/scene.svelte.ts`
+			`Class "${cls}" must be instantiated via "new ${cls}(...)" in src/routes/tinkertales/engine/scene.svelte.ts`
 		);
 	}
 
@@ -1179,32 +1213,65 @@ console.log(
 	for (const fn of requiredCalls) {
 		assert.ok(
 			new RegExp(`\\b${fn}\\s*\\(`).test(showcaseSrc),
-			`Function/method "${fn}(...)" must be called in src/routes/engine/scene.svelte.ts`
+			`Function/method "${fn}(...)" must be called in src/routes/tinkertales/engine/scene.svelte.ts`
 		);
 	}
 
 	assert.ok(
 		/\bPLATONIC_SOLIDS\s*\[/.test(showcaseSrc),
-		'PLATONIC_SOLIDS must be indexed in src/routes/engine/scene.svelte.ts'
+		'PLATONIC_SOLIDS must be indexed in src/routes/tinkertales/engine/scene.svelte.ts'
 	);
 
 	for (const rf of ['smooth', 'linear', 'doubleSmooth', 'rushInto', 'rushFrom', 'thereAndBack']) {
 		assert.ok(
 			new RegExp(`(?:rateFunc|ease)\\s*:\\s*${rf}\\b|\\b${rf}\\s*\\(`).test(showcaseSrc),
-			`Rate function "${rf}" must be used as a rateFunc/ease or called in src/routes/engine/scene.svelte.ts`
+			`Rate function "${rf}" must be used as a rateFunc/ease or called in src/routes/tinkertales/engine/scene.svelte.ts`
 		);
 	}
 
-	const pageSrc = fs.readFileSync(path.join(root, 'src/routes/engine/+page.svelte'), 'utf8');
+	const pageSrc = fs.readFileSync(
+		path.join(root, 'src/routes/tinkertales/engine/+page.svelte'),
+		'utf8'
+	);
 	assert.ok(
 		/<StoryPlayer\b/.test(pageSrc),
-		'Missing <StoryPlayer> in src/routes/engine/+page.svelte'
+		'Missing <StoryPlayer> in src/routes/tinkertales/engine/+page.svelte'
 	);
-	const playerSrc = fs.readFileSync(path.join(root, 'src/lib/ui/StoryPlayer.svelte'), 'utf8');
+	const playerSrc = fs.readFileSync(
+		path.join(root, 'src/lib/ui/components/StoryPlayer.svelte'),
+		'utf8'
+	);
 	for (const comp of ['Deck', 'Beat', 'StageAttach', 'Callout']) {
 		assert.ok(
 			new RegExp(`<${comp}\\b`).test(playerSrc),
-			`Missing UI component <${comp}> in src/lib/ui/StoryPlayer.svelte`
+			`Missing UI component <${comp}> in src/lib/ui/components/StoryPlayer.svelte`
+		);
+	}
+
+	// Orphan SvelteKit route guard (closes the gap Knip leaves because `+page.svelte` files are HTTP entry points):
+	// every `src/routes/**/+page.svelte` must have at least one real `href` link (`href={resolve(...)}` or `href: resolve(...)`) from another route file.
+	const allRouteSources = collectFiles(path.join(root, 'src/routes'), ['.svelte', '.ts']).map(
+		(file) => ({
+			file,
+			src: stripComments(fs.readFileSync(file, 'utf8'))
+		})
+	);
+	for (const { file } of allRouteSources) {
+		if (!file.endsWith('+page.svelte')) continue;
+		const relDir = path
+			.relative(path.join(root, 'src/routes'), path.dirname(file))
+			.replace(/\\/g, '/');
+		const routePath = relDir === '' ? '/' : `/${relDir}`;
+		const escapedRoute = routePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const hrefLinkRe = new RegExp(
+			`\\bhref\\s*[:=]\\s*\\{?\\s*resolve\\(\\s*['"\`]${escapedRoute}['"\`]\\s*\\)`
+		);
+		const isLinked = allRouteSources.some(
+			(other) => other.file !== file && hrefLinkRe.test(other.src)
+		);
+		assert.ok(
+			isLinked,
+			`Orphan route src/routes${routePath === '/' ? '' : routePath}/+page.svelte has no href={resolve('${routePath}')} navigation link from any other route`
 		);
 	}
 }
@@ -1220,17 +1287,17 @@ const vite = await createServer({
 
 try {
 	const engine = await vite.ssrLoadModule('/src/lib/engine/index.ts');
-	const compileBatchMod = await vite.ssrLoadModule('/src/lib/engine/compile-batch.svelte.ts');
+	const compileBatchMod = await vite.ssrLoadModule('/src/lib/engine/core/compile-batch.svelte.ts');
 	const storyLib = await vite.ssrLoadModule('/src/lib/story/index.ts');
-	const glyphPathMod = await vite.ssrLoadModule('/src/lib/engine/glyph-path.ts');
-	const paletteMod = await vite.ssrLoadModule('/src/lib/ui/palette.ts');
-	const scrollPhases = await vite.ssrLoadModule('/src/lib/ui/scroll-phases.ts');
-	const deckContextMod = await vite.ssrLoadModule('/src/lib/ui/deck-context.ts');
+	const glyphPathMod = await vite.ssrLoadModule('/src/lib/engine/shapes/glyph-path.ts');
+	const paletteMod = await vite.ssrLoadModule('/src/lib/ui/theme/palette.ts');
+	const scrollPhases = await vite.ssrLoadModule('/src/lib/ui/core/scroll-phases.ts');
+	const deckContextMod = await vite.ssrLoadModule('/src/lib/ui/core/deck-context.ts');
 	const runesProbeMod = await loadClientCompiledRunesProbe({ engine, storyLib });
 	const formulaPluginMod = await vite.ssrLoadModule('/src/lib/vite-formula-plugin.ts');
-	const showcaseMod = await vite.ssrLoadModule('/src/routes/engine/scene.svelte.ts');
-	const engineStoryMod = await vite.ssrLoadModule('/src/routes/engine/story.svelte.ts');
-	const engineUIMod = await vite.ssrLoadModule('/src/routes/engine/ui-config.ts');
+	const showcaseMod = await vite.ssrLoadModule('/src/routes/tinkertales/engine/scene.svelte.ts');
+	const engineStoryMod = await vite.ssrLoadModule('/src/routes/tinkertales/engine/story.svelte.ts');
+	const engineUIMod = await vite.ssrLoadModule('/src/routes/tinkertales/engine/ui-config.ts');
 
 	const makeQuickScene = (title, ...shapes) => {
 		const s = new engine.Scene({ title });
@@ -3079,7 +3146,7 @@ try {
 
 		// G5b. Verify all HTML overlay components use resolveRenderedAttach (not raw resolveAttach)
 		for (const comp of ['StageAttach.svelte', 'Callout.svelte']) {
-			const src = fs.readFileSync(path.join(root, 'src/lib/ui', comp), 'utf8');
+			const src = fs.readFileSync(path.join(root, 'src/lib/ui/components', comp), 'utf8');
 			assert.ok(
 				src.includes('resolveRenderedAttach('),
 				`${comp} must use resolveRenderedAttach(at, scene.camera), not raw resolveAttach`
@@ -3765,8 +3832,8 @@ try {
 		//      and idempotent double-transform of precompiled `{ __tkFormula: 1 }` payloads
 		for (const clientUrl of [
 			'/src/routes/+page.svelte',
-			'/src/routes/engine/+page.svelte',
-			'/src/routes/engine/scene.svelte.ts'
+			'/src/routes/tinkertales/engine/+page.svelte',
+			'/src/routes/tinkertales/engine/scene.svelte.ts'
 		]) {
 			const res = await vite.transformRequest(clientUrl);
 			assert.ok(res, `Client dev transformRequest("${clientUrl}") must succeed`);
@@ -4316,7 +4383,7 @@ try {
 		// Paper-mode CSS variable inheritance & scroll-phase table boundary checks
 		{
 			// #1. `.deck` redeclares all `--role-*` CSS custom properties so paperMix > 0 updates HTML/SVG roles
-			const deckSrc = fs.readFileSync(path.join(root, 'src/lib/ui/Deck.svelte'), 'utf8');
+			const deckSrc = fs.readFileSync(path.join(root, 'src/lib/ui/components/Deck.svelte'), 'utf8');
 			for (const roleVar of [
 				'--role-ink:',
 				'--role-paper:',
@@ -9119,8 +9186,9 @@ try {
 					});
 
 					const { render: ssrRender } = await vite.ssrLoadModule('svelte/server');
-					const StoryPlayerComp = (await vite.ssrLoadModule('/src/lib/ui/StoryPlayer.svelte'))
-						.default;
+					const StoryPlayerComp = (
+						await vite.ssrLoadModule('/src/lib/ui/components/StoryPlayer.svelte')
+					).default;
 					const ssrMathParam = new engine.Param(7.5);
 					const ssrFormula = new engine.Formula(compileLatexFormula(String.raw`E = mc^2`));
 					const ssrNum = new engine.LiveNumber(ssrMathParam, { decimals: 1 });
@@ -9146,7 +9214,7 @@ try {
 					);
 
 					// Behavioral tests for DeckScrollSync.canRunIdle scroll-pause gate
-					const deckSyncMod = await vite.ssrLoadModule('/src/lib/ui/deck-sync.svelte.ts');
+					const deckSyncMod = await vite.ssrLoadModule('/src/lib/ui/core/deck-sync.svelte.ts');
 					const syncGate = new deckSyncMod.DeckScrollSync();
 					const baseIdleOpts = {
 						idle: true,

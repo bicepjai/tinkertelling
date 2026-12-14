@@ -1,5 +1,5 @@
 /**
- * `$lib/ui/typography.css`
+ * `$lib/ui/theme/typography.css`
  *
  * Web UI font loading & typographic tokens (IBM Plex Sans + IBM Plex Mono).
  * Strictly isolated inside `$lib/ui` — never imported by `$lib/engine` or `$lib/story`.

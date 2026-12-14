@@ -25,8 +25,8 @@
 		UI_DEFAULTS,
 		type BeatLayoutMeta,
 		type DeckLayoutMode
-	} from './deck-context.ts';
-	import { DeckScrollSync } from './deck-sync.svelte.ts';
+	} from '../core/deck-context.ts';
+	import { DeckScrollSync } from '../core/deck-sync.svelte.ts';
 	import DockRight from './DockRight.svelte';
 	import {
 		customRoleCssVars,
@@ -35,7 +35,7 @@
 		readThemeEndpoints,
 		withSceneRoles,
 		type ThemeEndpoints
-	} from './palette.ts';
+	} from '../theme/palette.ts';
 	import {
 		autoScrollSpeedPxPerSec,
 		buildScrollPhaseTable,
@@ -49,7 +49,7 @@
 		type PhaseCursor,
 		type PhaseKind,
 		type ScrollBeatInput
-	} from './scroll-phases.ts';
+	} from '../core/scroll-phases.ts';
 	import Scrubber from './Scrubber.svelte';
 	import Stage from './Stage.svelte';
 

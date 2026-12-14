@@ -9,7 +9,7 @@
 	 */
 	import type { Snippet } from 'svelte';
 	import { clamp, type ColorRole, type Shape, type Vec3 } from '$lib/engine';
-	import { UI_DEFAULTS, getDeckContext } from './deck-context.ts';
+	import { UI_DEFAULTS, getDeckContext } from '../core/deck-context.ts';
 
 	type Props = {
 		of: Shape | Vec3 | (() => Vec3);

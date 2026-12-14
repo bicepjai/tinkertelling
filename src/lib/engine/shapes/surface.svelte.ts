@@ -5,7 +5,7 @@
  * Zero hex color strings — all colors come from semantic `ColorRole`s via `Palette`.
  */
 import * as THREE from 'three';
-import { SignalCell } from './compile-batch.svelte.ts';
+import { SignalCell } from '../core/compile-batch.svelte.ts';
 import {
 	DOWN,
 	OUT,
@@ -25,7 +25,7 @@ import {
 	subVec,
 	type Bounds3D,
 	type Vec3
-} from './math.ts';
+} from '../core/math.ts';
 import {
 	Shape,
 	arePointCloudsCongruent,

@@ -1,4 +1,4 @@
-@import './lib/ui/typography.css';
+@import './lib/ui/theme/typography.css';
 
 :root {
 	/* Ocean Coral deep-reef dark palette (sampled from ocean-coral.webp) */

@@ -16,7 +16,7 @@ import {
 	toAnimeEase,
 	toReturnWave,
 	type RateFunc
-} from './rate-functions.ts';
+} from '../motion/rate-functions.ts';
 
 export const DEFAULT_RUN_TIME = 1.0;
 
