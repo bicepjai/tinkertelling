@@ -19,15 +19,14 @@
 	import { page } from '$app/state';
 	import { clamp, type Scene } from '$lib/engine';
 	import {
-		createDeckScrollSync,
 		safeInsetsForZone,
 		setDeckContext,
 		SHELL_LAYOUT,
-		shouldRunDeckIdle,
 		UI_DEFAULTS,
 		type BeatLayoutMeta,
 		type DeckLayoutMode
 	} from './deck-context.ts';
+	import { DeckScrollSync } from './deck-sync.svelte.ts';
 	import DockRight from './DockRight.svelte';
 	import {
 		customRoleCssVars,
@@ -84,18 +83,15 @@
 	let footerEl: HTMLElement | undefined = $state();
 	let mountedEndpoints = $state<ThemeEndpoints | null>(null);
 
-	let viewportW = $state(1280);
-	let viewportH = $state(720);
+	let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
+	let viewportH = $state(typeof window !== 'undefined' ? window.innerHeight : 720);
 	// Stable layout height for `phaseTable` (ignores <140px mobile URL-bar jiggles during scroll)
-	let tableH = $state(720);
+	let tableH = $state(typeof window !== 'undefined' ? window.innerHeight : 720);
 	let scrollY = $state(0);
 	let activeTinkerBeat = $state<number | null>(null);
 	let storyPopoverOpen = $state(false);
 	let footerVisible = $state(false);
-	const scrollSync = createDeckScrollSync();
-	let scrollSettledTick = $state(scrollSync.scrollSettledTick);
-	let mathSyncTick = $state(scrollSync.mathSyncTick);
-	let scrollActive = $state(scrollSync.scrollActive);
+	const scrollSync = new DeckScrollSync();
 
 	// Auto-scroll state (`Play` & smooth `ArrowRight`/`ArrowLeft` stepping)
 	let playing = $state(false);
@@ -111,39 +107,33 @@
 	const customRoleStyle = $derived(customRoleCssVars(palette));
 
 	const beatInputs = $derived(
-		scene.beats.map(
-			(b): ScrollBeatInput => {
-				const meta = beatLayouts.get(b.id);
-				return {
-					id: b.id,
-					index: b.index,
-					weight: b.weight,
-					startMs: b.startMs,
-					settledMs: b.settledMs,
-					endMs: b.endMs,
-					hasCard: meta?.cardEnabled !== false,
-					stageDim: meta?.stageDim,
-					hasTinker: (meta?.tinker?.length ?? b.params.length) > 0
-				};
-			}
-		)
+		scene.beats.map((b): ScrollBeatInput => {
+			const meta = beatLayouts.get(b.id);
+			return {
+				id: b.id,
+				index: b.index,
+				weight: b.weight,
+				startMs: b.startMs,
+				settledMs: b.settledMs,
+				endMs: b.endMs,
+				hasCard: meta?.cardEnabled !== false,
+				stageDim: meta?.stageDim,
+				hasTinker: (meta?.tinker?.length ?? b.params.length) > 0
+			};
+		})
 	);
 
 	const isMobile = $derived(
-		mode === 'mobile'
-			? true
-			: mode === 'desktop'
-				? false
-				: viewportW < SHELL_LAYOUT.mobileBreakPx
+		mode === 'mobile' ? true : mode === 'desktop' ? false : viewportW < SHELL_LAYOUT.mobileBreakPx
 	);
 	const effectiveW = $derived(
 		mode === 'mobile'
-			? Math.min(viewportW, 412)
+			? Math.min(viewportW, SHELL_LAYOUT.mobilePanePx)
 			: mode === 'desktop'
 				? Math.max(viewportW, 960)
 				: viewportW
 	);
-	const framedMobilePane = $derived(mode === 'mobile' && viewportW > 432);
+	const framedMobilePane = $derived(mode === 'mobile' && viewportW > SHELL_LAYOUT.mobilePanePx);
 
 	// Sync active viewer `RenderTier` (`'mobile'` < 920px, `'desktop'` >= 920px) before Stage renders
 	$effect.pre(() => {
@@ -197,7 +187,7 @@
 	$effect(() => {
 		const w =
 			mode === 'mobile'
-				? Math.min(scene.camera.width || effectiveW, 412)
+				? Math.min(scene.camera.width || effectiveW, SHELL_LAYOUT.mobilePanePx)
 				: mode === 'desktop'
 					? Math.max(scene.camera.width || effectiveW, SHELL_LAYOUT.mobileBreakPx)
 					: scene.camera.width || effectiveW;
@@ -281,8 +271,8 @@
 				prompt: meta?.prompt
 			};
 		},
-		getScrollSettledTick: () => scrollSettledTick,
-		getMathSyncTick: () => mathSyncTick
+		getScrollSettledTick: () => scrollSync.scrollSettledTick,
+		getMathSyncTick: () => scrollSync.mathSyncTick
 	});
 
 	// ---- Scroll Sync, Persistence & Debounced Live-Region Settle ----
@@ -312,21 +302,17 @@
 
 	function isReducedMotion(): boolean {
 		return (
-			typeof matchMedia !== 'undefined' &&
-			matchMedia('(prefers-reduced-motion: reduce)').matches
+			typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
 		);
 	}
 
 	function scheduleSettledAnnouncement(stateToPersist?: EvaluatedScrollState) {
 		if (settleTimer !== undefined) clearTimeout(settleTimer);
 		settleTimer = setTimeout(() => {
-			const next = scrollSync.onSettle();
-			scrollActive = next.scrollActive;
 			if (stateToPersist) {
 				persistPhaseCursor(stateToPersist);
 			}
-			scrollSettledTick = next.scrollSettledTick;
-			mathSyncTick = next.mathSyncTick;
+			scrollSync.onSettle();
 		}, 300);
 	}
 
@@ -346,10 +332,11 @@
 			const encodedHash = `#${encodeURIComponent(state.beatId)}`;
 			if (window.location.hash !== encodedHash) {
 				try {
-					void goto(
-						`${window.location.pathname}${window.location.search}${encodedHash}`,
-						{ state: page.state, shallow: true, replace: true }
-					);
+					void goto(`${window.location.pathname}${window.location.search}${encodedHash}`, {
+						state: page.state,
+						shallow: true,
+						replace: true
+					});
 				} catch {
 					// Ignore history rate-limits or standalone non-router mounts
 				}
@@ -359,7 +346,7 @@
 
 	function applyScrollY(nextY: number, persist = true) {
 		const clampedY = clamp(nextY, 0, phaseTable.totalScrollPx);
-		scrollActive = scrollSync.onManualScrollDelta(clampedY - scrollY);
+		scrollSync.onManualScrollDelta(clampedY - scrollY);
 		scrollY = clampedY;
 
 		const { activeTinkerBeat: nextTinkerBeat, state: resolved } = resolveScrollStep(
@@ -384,7 +371,7 @@
 		window.scrollTo({ top: clampedY, behavior: 'instant' });
 		applyScrollY(clampedY, persist);
 		if (!keepLocked) {
-			mathSyncTick = scrollSync.onProgrammaticStepDone();
+			scrollSync.onProgrammaticStepDone();
 			unlockRaf = requestAnimationFrame(() => {
 				scrubbingProgrammatically = false;
 			});
@@ -399,7 +386,7 @@
 
 	function onWindowScroll() {
 		if (
-			(playing || autoScrollTargetY !== null) &&
+			autoScrollTargetY !== null &&
 			lastProgrammaticY !== null &&
 			Math.abs(window.scrollY - lastProgrammaticY) > 3
 		) {
@@ -428,7 +415,7 @@
 
 	function handleTinkerInteract() {
 		stopAutoScroll();
-		mathSyncTick = scrollSync.onTinker();
+		scrollSync.onTinker();
 	}
 
 	function handleManualScrub(progress: number) {
@@ -444,7 +431,7 @@
 	}
 
 	function togglePlay() {
-		if (playing || autoScrollTargetY !== null) {
+		if (autoScrollTargetY !== null) {
 			stopAutoScroll();
 			return;
 		}
@@ -452,9 +439,7 @@
 
 		if (isReducedMotion()) {
 			const nextStop =
-				scrollY >= phaseTable.totalScrollPx - 4
-					? 0
-					: stepPhaseStopScrollY(phaseTable, scrollY, 1);
+				scrollY >= phaseTable.totalScrollPx - 4 ? 0 : stepPhaseStopScrollY(phaseTable, scrollY, 1);
 			scrollProgrammaticallyTo(nextStop);
 			return;
 		}
@@ -491,10 +476,7 @@
 
 		const tick = (now: number) => {
 			if (autoScrollTargetY === null) return;
-			if (
-				lastProgrammaticY !== null &&
-				Math.abs(window.scrollY - lastProgrammaticY) > 3
-			) {
+			if (lastProgrammaticY !== null && Math.abs(window.scrollY - lastProgrammaticY) > 3) {
 				stopAutoScroll();
 				applyScrollY(window.scrollY, true);
 				return;
@@ -512,7 +494,7 @@
 				if (Math.abs(goalY - virtualY) > 1e-3) {
 					scrollProgrammaticallyTo(goalY, true, false);
 				} else {
-					mathSyncTick = scrollSync.onProgrammaticStepDone();
+					scrollSync.onProgrammaticStepDone();
 				}
 				stopAutoScroll();
 				return;
@@ -527,14 +509,12 @@
 		return () => cancelAnimationFrame(raf);
 	});
 
-	// Separate ambient idle channel ONLY while settled (never fights active scroll or Play)
+	// Separate ambient idle channel ONLY while settled (never fights active scroll or auto-scroll)
 	$effect(() => {
 		if (
-			!shouldRunDeckIdle({
+			!scrollSync.canRunIdle({
 				idle,
-				playing,
 				autoScrollActive: autoScrollTargetY !== null,
-				scrollActive,
 				hasIdleHandlers: scene.hasIdleHandlers,
 				reducedMotion: isReducedMotion()
 			})
@@ -557,9 +537,7 @@
 	try {
 		afterNavigate(({ type, from, to }) => {
 			const samePath =
-				from?.url !== undefined &&
-				to?.url !== undefined &&
-				from.url.pathname === to.url.pathname;
+				from?.url !== undefined && to?.url !== undefined && from.url.pathname === to.url.pathname;
 			if (type === 'popstate' && !samePath) {
 				if (!requestSavedPhaseRestore || !requestSavedPhaseRestore()) {
 					pendingSavedPhaseRestore = true;
@@ -568,8 +546,7 @@
 				const navEntry =
 					typeof performance !== 'undefined'
 						? (performance.getEntriesByType?.('navigation')?.[0] as
-								| PerformanceNavigationTiming
-								| undefined)
+								PerformanceNavigationTiming | undefined)
 						: undefined;
 				if (navEntry?.type === 'reload' || navEntry?.type === 'back_forward') {
 					if (!requestSavedPhaseRestore || !requestSavedPhaseRestore()) {
@@ -623,11 +600,10 @@
 
 			const curEffW = () =>
 				mode === 'mobile'
-					? Math.min(viewportW, 412)
+					? Math.min(viewportW, SHELL_LAYOUT.mobilePanePx)
 					: mode === 'desktop'
 						? Math.max(viewportW, 960)
 						: viewportW;
-			const initialTable = buildScrollPhaseTable(beatInputs, curEffW(), tableH);
 
 			let restoreRaf = 0;
 			let pendingCursor: PhaseCursor | null = null;
@@ -764,13 +740,13 @@
 			};
 
 			const pauseOnUserGesture = () => {
-				if (playing || autoScrollTargetY !== null) {
+				if (autoScrollTargetY !== null) {
 					stopAutoScroll();
 				}
 			};
 
 			const onPointerDown = (e: PointerEvent) => {
-				if (!playing && autoScrollTargetY === null) return;
+				if (autoScrollTargetY === null) return;
 				if (e.target instanceof Element && e.target.closest('.bottom-bar, .beat-slot')) {
 					return;
 				}
@@ -856,7 +832,11 @@
 	bind:this={deckEl}
 	data-mode={mode}
 	data-layout-mode={isMobile ? 'mobile' : 'desktop'}
-	style="--paper-mix: {clamp(paperMix, 0, 1)}; {customRoleStyle}"
+	style="--paper-mix: {clamp(
+		paperMix,
+		0,
+		1
+	)}; --mobile-pane-w: {SHELL_LAYOUT.mobilePanePx}px; {customRoleStyle}"
 >
 	{#if framedMobilePane}
 		<div class="mobile-backdrop" aria-hidden="true"></div>
@@ -975,9 +955,9 @@
 	}
 
 	.deck.framed-mobile {
-		--pane-width: 412px;
-		--pane-left: calc(50vw - 206px);
-		--pane-right: calc(50vw - 206px);
+		--pane-width: var(--mobile-pane-w);
+		--pane-left: calc(50vw - var(--mobile-pane-w) / 2);
+		--pane-right: calc(50vw - var(--mobile-pane-w) / 2);
 	}
 
 	.mobile-backdrop {
@@ -1004,10 +984,10 @@
 	.top-fade {
 		position: fixed;
 		top: 0;
-		left: 0;
-		right: 0;
+		left: var(--pane-left, 0px);
+		width: var(--pane-width, 100vw);
 		height: 3.8rem;
-		z-index: 20;
+		z-index: 12;
 		pointer-events: none;
 		background: linear-gradient(to bottom, var(--bg) 28%, transparent);
 	}
@@ -1038,10 +1018,15 @@
 	.lesson-footer {
 		position: relative;
 		z-index: 18;
-		max-width: 44rem;
+		box-sizing: border-box;
+		width: min(44rem, var(--pane-width, 100vw));
 		margin: 0 auto;
 		padding: 2.5rem 1.75rem 12rem;
 		background: var(--bg);
+	}
+
+	.deck.framed-mobile .lesson-footer {
+		padding-inline: 1.15rem;
 	}
 
 	.deck.in-footer .beats-hud :global(.beat-slot),

@@ -8,7 +8,10 @@ import { clamp, smooth } from '$lib/engine';
 import { defineStory, type Story } from '$lib/story';
 import { createEngineShowcase } from './scene.svelte.ts';
 
-export function createEngineStory(): { story: Story; showcase: ReturnType<typeof createEngineShowcase> } {
+export function createEngineStory(): {
+	story: Story;
+	showcase: ReturnType<typeof createEngineShowcase>;
+} {
 	const showcase = createEngineShowcase();
 	const {
 		scene,
@@ -77,8 +80,7 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				at: 'bottom',
 				role: 'accent',
 				pill: true,
-				opacity: () =>
-					scene.activeBeatId === 'euler' && polySolid.effectiveOpacity > 0.5 ? 1 : 0,
+				opacity: () => (scene.activeBeatId === 'euler' && polySolid.effectiveOpacity > 0.5 ? 1 : 0),
 				text: () => {
 					const active = showDual.value > 0.5 ? dualSolid : polySolid;
 					const prefix = showDual.value > 0.5 ? 'Dual: ' : '';
@@ -94,8 +96,7 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				title: 'Circular meridian',
 				detail: 'Closed loop (u)',
 				role: 'secondary',
-				opacity: () =>
-					scene.activeBeatId === 'blueprint' ? boundaryRims.effectiveOpacity : 0
+				opacity: () => (scene.activeBeatId === 'blueprint' ? boundaryRims.effectiveOpacity : 0)
 			},
 			{
 				id: 'ruling',
@@ -103,8 +104,7 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				title: 'Straight ruling',
 				detail: 'Zero-curvature generator (v)',
 				role: 'accent',
-				opacity: () =>
-					scene.activeBeatId === 'blueprint' ? mainSurface.effectiveOpacity : 0
+				opacity: () => (scene.activeBeatId === 'blueprint' ? mainSurface.effectiveOpacity : 0)
 			},
 			{
 				id: 'hole',
@@ -113,21 +113,16 @@ export function createEngineStory(): { story: Story; showcase: ReturnType<typeof
 				detail: 'Glued rims close the tube',
 				role: 'positive',
 				opacity: () =>
-					scene.activeBeatId === 'torus'
-						? smooth(clamp((ringCurl.value - 0.72) / 0.25, 0, 1))
-						: 0
+					scene.activeBeatId === 'torus' ? smooth(clamp((ringCurl.value - 0.72) / 0.25, 0, 1)) : 0
 			},
 			{
 				id: 'dual-vertex',
 				of: dualTopVertexAnchor,
 				title: 'Face center → Dual vertex',
-				detail: () =>
-					`${polySolid.faceCount} outer faces → ${dualSolid.vertexCount} dual corners`,
+				detail: () => `${polySolid.faceCount} outer faces → ${dualSolid.vertexCount} dual corners`,
 				role: 'secondary',
 				opacity: () =>
-					scene.activeBeatId === 'euler' && polySolid.effectiveOpacity > 0.5
-						? showDual.value
-						: 0
+					scene.activeBeatId === 'euler' && polySolid.effectiveOpacity > 0.5 ? showDual.value : 0
 			}
 		],
 		beats: [

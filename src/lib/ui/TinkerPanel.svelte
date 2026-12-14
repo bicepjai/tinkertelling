@@ -46,7 +46,10 @@
 					? ctrl.format(ctrl.param.value)
 					: `${ctrl.param.value.toFixed(ctrl.param.step >= 1 ? 0 : 2)}${ctrl.param.unit}`}
 				<div
-					class={['slider-row', controls.length % 2 === 1 && i === controls.length - 1 && 'span-full']}
+					class={[
+						'slider-row',
+						controls.length % 2 === 1 && i === controls.length - 1 && 'span-full'
+					]}
 					style:--ctrl-color="var(--role-{meta.role})"
 				>
 					<label for={inputId} class="ctrl-label">

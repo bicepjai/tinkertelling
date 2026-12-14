@@ -24,14 +24,7 @@ export const DEFAULT_SAMPLES = 96;
 
 /** Built-in semantic color roles resolved by the UI shell's CSS theme into a `Palette`. */
 export type CoreColorRole =
-	| 'ink'
-	| 'paper'
-	| 'muted'
-	| 'accent'
-	| 'secondary'
-	| 'tertiary'
-	| 'positive'
-	| 'danger';
+	'ink' | 'paper' | 'muted' | 'accent' | 'secondary' | 'tertiary' | 'positive' | 'danger';
 
 /**
  * Semantic color role: one of the 8 `CoreColorRole`s (with full IDE autocomplete)
@@ -99,12 +92,7 @@ export const mixRgb = (a: Rgb, b: Rgb, t: number): Rgb => [
 ];
 
 /** Rotates point `p` around `axis` passing through `about` by `angleRad` (Rodrigues' formula). */
-export function rotatePoint3D(
-	p: Vec3,
-	axis: Vec3 = OUT,
-	angleRad = 0,
-	about: Vec3 = ORIGIN
-): Vec3 {
+export function rotatePoint3D(p: Vec3, axis: Vec3 = OUT, angleRad = 0, about: Vec3 = ORIGIN): Vec3 {
 	if (lenVec(axis) < 1e-9) {
 		throw new Error('Rotation axis must be a non-zero 3D vector.');
 	}
@@ -182,11 +170,7 @@ export function rotateByQuat(p: Vec3, q: Quat): Vec3 {
 	const uuvx = qy * uvz - qz * uvy;
 	const uuvy = qz * uvx - qx * uvz;
 	const uuvz = qx * uvy - qy * uvx;
-	return [
-		p[0] + 2 * (qw * uvx + uuvx),
-		p[1] + 2 * (qw * uvy + uuvy),
-		p[2] + 2 * (qw * uvz + uuvz)
-	];
+	return [p[0] + 2 * (qw * uvx + uuvx), p[1] + 2 * (qw * uvy + uuvy), p[2] + 2 * (qw * uvz + uuvz)];
 }
 
 /**
@@ -194,13 +178,7 @@ export function rotateByQuat(p: Vec3, q: Quat): Vec3 {
  * or along a circular arc subtending `arcAngle` radians in the plane normal to `axis` while
  * advancing linearly along `axis` so `t = 1` always lands at `b` even with 3D axial depth.
  */
-export function lerpVecArc(
-	a: Vec3,
-	b: Vec3,
-	t: number,
-	arcAngle = 0,
-	axis: Vec3 = OUT
-): Vec3 {
+export function lerpVecArc(a: Vec3, b: Vec3, t: number, arcAngle = 0, axis: Vec3 = OUT): Vec3 {
 	if (Math.abs(arcAngle) < 1e-4) return lerpVec(a, b, t);
 	const uAxis = normVec(axis);
 	const chord = subVec(b, a);
@@ -327,8 +305,7 @@ export function normalizePathSet(input: PathInput, defaultClosed = false): PathS
 	if (isVec3Array(input)) {
 		if (input.length === 0) return [];
 		const closed =
-			defaultClosed ||
-			(input.length >= 3 && distVec(input[0], input[input.length - 1]) < 1e-4);
+			defaultClosed || (input.length >= 3 && distVec(input[0], input[input.length - 1]) < 1e-4);
 		return [{ points: input, closed }];
 	}
 	if (Array.isArray(input)) {
@@ -345,7 +322,11 @@ function cumulativeLengths(points: readonly Vec3[]): number[] {
 	return cum;
 }
 
-function sampleAtArcDistance(points: readonly Vec3[], cum: readonly number[], target: number): Vec3 {
+function sampleAtArcDistance(
+	points: readonly Vec3[],
+	cum: readonly number[],
+	target: number
+): Vec3 {
 	let lo = 0;
 	let hi = cum.length - 1;
 	while (lo < hi - 1) {
@@ -495,11 +476,14 @@ export function subdividePieceExact(piece: PathPiece, rawTargetCount: number): V
 	if (src.length === 1) {
 		return Array.from({ length: targetCount }, () => [...src[0]] as Vec3);
 	}
-	const ring: Vec3[] = piece.closed && distVec(src[0], src[src.length - 1]) > 1e-6
-		? [...src, [...src[0]] as Vec3]
-		: [...src];
+	const ring: Vec3[] =
+		piece.closed && distVec(src[0], src[src.length - 1]) > 1e-6
+			? [...src, [...src[0]] as Vec3]
+			: [...src];
 	if (ring.length >= targetCount) {
-		return ring.length === targetCount ? ring.map((p) => [...p] as Vec3) : resamplePiece(piece, targetCount);
+		return ring.length === targetCount
+			? ring.map((p) => [...p] as Vec3)
+			: resamplePiece(piece, targetCount);
 	}
 	const segCount = ring.length - 1;
 	const extra = targetCount - ring.length;
@@ -535,7 +519,11 @@ export function subdividePieceExact(piece: PathPiece, rawTargetCount: number): V
 		}
 	}
 	const last = ring[ring.length - 1];
-	out.push(piece.closed ? ([out[0][0], out[0][1], out[0][2]] as Vec3) : ([last[0], last[1], last[2]] as Vec3));
+	out.push(
+		piece.closed
+			? ([out[0][0], out[0][1], out[0][2]] as Vec3)
+			: ([last[0], last[1], last[2]] as Vec3)
+	);
 	return out;
 }
 

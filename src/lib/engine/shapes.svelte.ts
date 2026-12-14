@@ -316,7 +316,9 @@ export function parseRawSvgPath(
 		if (/[a-zA-Z]/.test(d[pos])) {
 			cmd = d[pos++];
 		} else if (!cmd) {
-			throw new Error(`SVG path must begin with a command letter near "${d.slice(pos, pos + 16)}".`);
+			throw new Error(
+				`SVG path must begin with a command letter near "${d.slice(pos, pos + 16)}".`
+			);
 		}
 
 		const initUpper = cmd.toUpperCase();
@@ -1014,12 +1016,8 @@ export class Arrow extends Curve {
 			},
 			{ name: 'Arrow', role: 'accent', samples: 24, ...style }
 		);
-		this.fromFn = localEndpoints
-			? () => localEndpoints()[0]
-			: () => resolveForParent(this, from);
-		this.toFn = localEndpoints
-			? () => localEndpoints()[1]
-			: () => resolveForParent(this, to);
+		this.fromFn = localEndpoints ? () => localEndpoints()[0] : () => resolveForParent(this, from);
+		this.toFn = localEndpoints ? () => localEndpoints()[1] : () => resolveForParent(this, to);
 		const resolveStart = () => this.transformPoint(this.fromFn());
 		this.attach('start', resolveStart);
 		this.attach('base', resolveStart);
@@ -1094,9 +1092,7 @@ export class Brace extends Shape {
 		const midLocal = lerpVec(this.fromFn(), this.toFn(), 0.5);
 		const midRaw = this.transformPoint(midLocal);
 		const midWorld = lerpVec(aWorld, bWorld, 0.5);
-		const dirWorld = normVec(
-			subVec(this.transformPoint(addVec(midLocal, this.direction)), midRaw)
-		);
+		const dirWorld = normVec(subVec(this.transformPoint(addVec(midLocal, this.direction)), midRaw));
 		const pm = cam.project(midWorld);
 		const pd = cam.project(this.projectOverlayPoint(addVec(midRaw, dirWorld), cam));
 		const sdx = pd.x - pm.x;
@@ -1173,9 +1169,7 @@ export class Trail extends Curve {
 				const tNow = this.sceneTimeSec;
 				const t0 = Math.max(startSec, tNow - windowSec);
 				if (tNow - t0 < 1e-3) return [];
-				return Array.from({ length: samples }, (_, i) =>
-					at(lerp(t0, tNow, i / (samples - 1)))
-				);
+				return Array.from({ length: samples }, (_, i) => at(lerp(t0, tNow, i / (samples - 1))));
 			},
 			{
 				name: 'Trail',
@@ -1544,11 +1538,7 @@ export class SpaceGrid extends Shape {
 
 			const cMat = new THREE.MeshBasicMaterial({ transparent: true });
 			const cone = new THREE.Mesh(coneGeo, cMat);
-			cone.position.set(
-				ax.dir[0] * ax.posLen,
-				ax.dir[1] * ax.posLen,
-				ax.dir[2] * ax.posLen
-			);
+			cone.position.set(ax.dir[0] * ax.posLen, ax.dir[1] * ax.posLen, ax.dir[2] * ax.posLen);
 			cone.rotation.set(...ax.rot);
 			cone.renderOrder = 3;
 

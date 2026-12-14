@@ -2,6 +2,7 @@
 	import '../app.css';
 	import { navigating, page } from '$app/state';
 	import { resolve } from '$app/paths';
+	import { SHELL_LAYOUT } from '$lib/ui';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -74,9 +75,7 @@
 	});
 
 	const devStatusBanner = $derived(
-		import.meta.env.DEV && (devCompiling || Boolean(navigating.to))
-			? 'Dev mode: compiling…'
-			: null
+		import.meta.env.DEV && (devCompiling || Boolean(navigating.to)) ? 'Dev mode: compiling…' : null
 	);
 
 	const navItems = [
@@ -117,7 +116,11 @@
 	}
 
 	function handleWindowResize() {
-		if (window.innerWidth > 980 && menuOpen) {
+		if (
+			window.innerWidth >= SHELL_LAYOUT.mobileBreakPx &&
+			menuOpen &&
+			document.documentElement.dataset.previewMode !== 'mobile'
+		) {
 			menuOpen = false;
 		}
 	}
@@ -211,7 +214,9 @@
 {#if !isLesson}
 	<footer class="site-footer">
 		<div class="footer-inner">
-			<span>© {new Date().getFullYear()} Tinkertelling · Let's stand on the shoulders of the giants.</span>
+			<span>
+				© {new Date().getFullYear()} Tinkertelling · Let's stand on the shoulders of the giants.
+			</span>
 			<div class="footer-links">
 				<a href={resolve('/')}>Home</a>
 				<a href={resolve('/tinkertales')}>Tinkertales</a>
@@ -505,39 +510,39 @@
 		border: 1px solid var(--hud-border);
 	}
 
-	@media (max-width: 980px) {
-		.desktop-links {
+	@media (max-width: 919px) {
+		:global(html:not([data-preview-mode])) .desktop-links {
 			display: none;
 		}
 
-		.burger-wrap {
+		:global(html:not([data-preview-mode])) .burger-wrap {
 			display: block;
 		}
 	}
 
 	@media (max-width: 680px) {
-		.top-bar {
+		:global(html:not([data-preview-mode])) .top-bar {
 			top: 0.48rem;
 			left: 0.6rem;
 			right: 0.6rem;
 			gap: 0.4rem;
 		}
 
-		.brand {
+		:global(html:not([data-preview-mode])) .brand {
 			padding: 0.36rem 0.68rem;
 			font-size: 0.82rem;
 			gap: 0.36rem;
 		}
 
-		.lesson-bar .brand {
+		:global(html:not([data-preview-mode])) .lesson-bar .brand {
 			padding: 0.52rem;
 		}
 
-		.lesson-bar .brand-word {
+		:global(html:not([data-preview-mode])) .lesson-bar .brand-word {
 			display: none;
 		}
 
-		.burger-btn {
+		:global(html:not([data-preview-mode])) .burger-btn {
 			width: 2.05rem;
 			height: 2.05rem;
 		}
@@ -545,6 +550,40 @@
 		.footer-inner {
 			padding: 1rem;
 		}
+	}
+
+	:global(html[data-preview-mode='mobile']) .desktop-links {
+		display: none;
+	}
+
+	:global(html[data-preview-mode='mobile']) .burger-wrap {
+		display: block;
+	}
+
+	:global(html[data-preview-mode='mobile']) .top-bar {
+		top: 0.48rem;
+		left: calc(max(0px, 50vw - 206px) + 0.6rem);
+		right: calc(max(0px, 50vw - 206px) + 0.6rem);
+		gap: 0.4rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) .brand {
+		padding: 0.36rem 0.68rem;
+		font-size: 0.82rem;
+		gap: 0.36rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) .lesson-bar .brand {
+		padding: 0.52rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) .lesson-bar .brand-word {
+		display: none;
+	}
+
+	:global(html[data-preview-mode='mobile']) .burger-btn {
+		width: 2.05rem;
+		height: 2.05rem;
 	}
 	.dev-compile-pill {
 		position: fixed;

@@ -237,16 +237,14 @@ export type RotationStep = {
 };
 
 /**
- * Additive unrotated body-space pivot offset `u * (fromScale - toScale) * (stepRawPivot() - localPivot)`
- * evaluated dynamically on `Group`s so moved or morphed children always scale around their live center
- * while stationary siblings inside rotated/scaled `Group`s never slide.
+ * Constant-Vec3 unrotated body-space pivot offset `u * delta` pushed on `Group`s
+ * whose children move or morph away from `localPivot`.
+ * Because `delta` is a fixed `Vec3` captured at step compile time (reusing the active
+ * excursion pivot until scale returns to rest scale `s0`), per-frame evaluation is strictly `O(1)`
+ * with zero child sliding and zero residual drift when returning to `scale = s0`.
  */
 export type ScalePivotOffset = {
-	fromScale: number;
-	toScale: number;
-	/** Dynamic body-space pivot (`() => this.rawStepPivot()` on `Group`), or explicit `fixedDelta` on `restore()`. */
-	rawPivot?: () => Vec3;
-	fixedDelta?: () => Vec3;
+	delta: Vec3;
 	progress: Param;
 };
 
@@ -285,6 +283,8 @@ export type SavedShapeState = {
 	shiftZ: number;
 	scale: number;
 	scaleOffsetAtSave: Vec3;
+	scaleExcursionPivotAtSave: Vec3 | null;
+	rotExcursionInParentAtSave: Vec3 | null;
 	opacity: number;
 	presence: number;
 	pivotAtSave: Vec3;
@@ -315,8 +315,7 @@ export function resolveMorphStrategy(
 	tier: RenderTier
 ): MorphTierStrategy {
 	return (
-		meta?.tiers?.[tier] ??
-		(tier === 'mobile' ? (meta?.defaultMobileStrategy ?? 'morph') : 'morph')
+		meta?.tiers?.[tier] ?? (tier === 'mobile' ? (meta?.defaultMobileStrategy ?? 'morph') : 'morph')
 	);
 }
 
@@ -490,6 +489,7 @@ export class Shape {
 	readonly entranceWindows: EntranceScaleWindow[] = [];
 	readonly colorSteps: ColorStep[] = [];
 	savedState: SavedShapeState | null = null;
+	#restScale: number | null = null;
 
 	/** Separate ambient wall-clock rotation channel (never mutates timeline state). */
 	idleRotAxis: Vec3 = OUT;
@@ -550,7 +550,9 @@ export class Shape {
 			sx: s.shiftX,
 			sy: s.shiftY,
 			sz: s.shiftZ,
-			winProgress: s.entranceWindows.map((w) => [w.offsetProgress, w.offsetProgress?.baseValue ?? 0] as const)
+			winProgress: s.entranceWindows.map(
+				(w) => [w.offsetProgress, w.offsetProgress?.baseValue ?? 0] as const
+			)
 		}));
 		for (const item of saved) {
 			for (const win of item.s.entranceWindows) {
@@ -606,6 +608,8 @@ export class Shape {
 	parent: Shape | null = null;
 	sceneRef: { readonly renderTier: RenderTier; readonly currentTimeMs: number } | null = null;
 	readonly children: Shape[] = [];
+	/** Compile-time excursion pivot tracker (non-null only on `Group`). */
+	readonly excursion: GroupExcursion | null = null;
 
 	get owningScene(): { readonly renderTier: RenderTier; readonly currentTimeMs: number } | null {
 		let cur: Shape | null = this;
@@ -780,7 +784,9 @@ export class Shape {
 
 	/** World-space timeline orientation quaternion (composing ancestor `Group` rotations). */
 	get worldTimelineQuat(): Quat {
-		return this.parent ? mulQuat(this.parent.worldTimelineQuat, this.timelineQuat) : this.timelineQuat;
+		return this.parent
+			? mulQuat(this.parent.worldTimelineQuat, this.timelineQuat)
+			: this.timelineQuat;
 	}
 
 	/** Composed local 3D orientation quaternion (timeline steps + direct `rotAngle` + ambient `idleRot`). */
@@ -810,7 +816,19 @@ export class Shape {
 	/** Sets an explicit local pivot for `scale` and `rotate` (pass `undefined` to restore geometric center). */
 	setPivot(pivot: Vec3 | undefined): this {
 		this.pivotSpec = pivot;
+		this.#restScale = null;
 		return this;
+	}
+
+	/**
+	 * Build-time resting scale `s0` of this shape (`1` unless pre-scaled via `scaleBy` / `fitTo` / `{ scale: s0 }`,
+	 * falling back to `1` when initialized collapsed at `{ scale: 0 }`).
+	 */
+	resolveRestScale(curScale = this.scale): number {
+		if (this.#restScale === null) {
+			this.#restScale = Number.isFinite(curScale) && Math.abs(curScale) > 1e-6 ? curScale : 1;
+		}
+		return this.#restScale;
 	}
 
 	/** Un-transformed local geometric center used as the default pivot for `scale` and `rotate`. */
@@ -837,52 +855,36 @@ export class Shape {
 	/** Sum of active per-step scale-pivot offsets in unrotated body space (`[0, 0, 0]` on all leaf shapes). */
 	currentScaleOffset(): Vec3 {
 		if (this.scaleOffsets.length === 0) return ORIGIN;
-		const piv = this.localPivot;
 		let ox = 0;
 		let oy = 0;
 		let oz = 0;
 		for (const entry of this.scaleOffsets) {
 			const u = entry.progress.value;
 			if (Math.abs(u) > 1e-9) {
-				if (entry.fixedDelta) {
-					const d = entry.fixedDelta();
-					ox += d[0] * u;
-					oy += d[1] * u;
-					oz += d[2] * u;
-				} else if (entry.rawPivot) {
-					const rp = entry.rawPivot();
-					const k = (entry.fromScale - entry.toScale) * u;
-					ox += (rp[0] - piv[0]) * k;
-					oy += (rp[1] - piv[1]) * k;
-					oz += (rp[2] - piv[2]) * k;
-				}
+				ox += entry.delta[0] * u;
+				oy += entry.delta[1] * u;
+				oz += entry.delta[2] * u;
 			}
 		}
 		return [ox, oy, oz];
 	}
 
-	/** Whether this shape can drift its `rawStepPivot()` away from `localPivot` across beats (overridden on `Group`). */
-	protected usesDynamicStepPivot(): boolean {
-		return false;
-	}
-
-	/** Default unrotated body-space pivot at step start (overridden on `Group` to follow live child center). */
-	rawStepPivot(): Vec3 {
-		return this.localPivot;
-	}
-
 	/**
-	 * Registers a body-space scale-pivot offset on `Group`s whose children move or morph away from `localPivot`.
-	 * No-op on leaf shapes (where `rawStepPivot() === localPivot` dynamically).
+	 * Registers a constant-`Vec3` body-space scale-pivot offset on `Group`s when the active excursion
+	 * pivot differs from `localPivot` (instant no-op on leaf shapes where `this.excursion === null`).
 	 */
-	pushScalePivotOffset(fromScale: number, toScale: number, progress: Param): boolean {
-		if (Math.abs(fromScale - toScale) <= 1e-7) return false;
-		if (!this.usesDynamicStepPivot()) return false;
-		if (this.pivotSpec !== undefined) return false;
+	pushScalePivotOffset(
+		fromScale: number,
+		toScale: number,
+		progress: Param,
+		returnToStart = false
+	): boolean {
+		if (!this.excursion || Math.abs(fromScale - toScale) <= 1e-7) return false;
+		const stepPiv = this.excursion.consumeScaleStepPivot(fromScale, toScale, returnToStart);
+		const diff = subVec(stepPiv, this.localPivot);
+		if (lenVec(diff) <= 1e-6) return false;
 		this.scaleOffsets.push({
-			fromScale,
-			toScale,
-			rawPivot: () => this.rawStepPivot(),
+			delta: scaleVec(diff, fromScale - toScale),
 			progress
 		});
 		return true;
@@ -1006,25 +1008,13 @@ export class Shape {
 		return subVec(this.unwarpInParent(toWorld), this.unwarpInParent(fromWorld));
 	}
 
-	/** Default pre-position `about` pivot for `rotate`/`wiggle`: `undefined` on leaf shapes (tracks live `localPivot`), explicit step-start center on `Group`s. */
-	defaultRotAbout(): Vec3 | undefined {
-		return undefined;
-	}
-
-	/** Default pre-position `about` pivot at step start (overridden on `Group` to follow live child center). */
-	stepStartAbout(): Vec3 {
-		return this.transformLocalPrePos(this.rawStepPivot());
-	}
-
-	/** Evaluates `local` at target `(scaleVal, scaleOff)` through the first `rotLimit` rotation steps around `piv`. */
+	/** Evaluates `pivAtSave + scaleOffAtSave` through the first `rotLimit` rotation steps around `pivAtSave`. */
 	applyPrePosForRestore(
-		local: Vec3,
-		piv: Vec3,
-		scaleVal: number,
-		scaleOff: Vec3,
+		pivAtSave: Vec3,
+		scaleOffAtSave: Vec3,
 		rotLimit = this.rotSteps.length
 	): Vec3 {
-		return this.#applyTransformChain(local, piv, false, scaleVal, scaleOff, rotLimit);
+		return this.#applyTransformChain(pivAtSave, pivAtSave, false, 1, scaleOffAtSave, rotLimit);
 	}
 
 	/** Applies local scale, `scaleOffsets`, and timeline `rotSteps` around `localPivot` BEFORE adding `this.position`. */
@@ -1037,6 +1027,7 @@ export class Shape {
 	 * without mutating `this.savedState` (used by internal round-trip transitions).
 	 */
 	captureState(): SavedShapeState {
+		this.resolveRestScale();
 		const piv = [...this.localPivot] as Vec3;
 		const prePos = this.transformLocalPrePos(piv);
 		const pos = this.position;
@@ -1051,7 +1042,8 @@ export class Shape {
 			let rgb = resolveRole(snapBaseRole);
 			for (const s of snapColorSteps) {
 				if (s.weight > 0) {
-					const dst = typeof s.target === 'function' ? s.target(resolveRole) : resolveRole(s.target);
+					const dst =
+						typeof s.target === 'function' ? s.target(resolveRole) : resolveRole(s.target);
 					rgb = mixRgb(rgb, dst, s.weight);
 				}
 			}
@@ -1071,6 +1063,8 @@ export class Shape {
 			childrenStates.set(child, child.captureState());
 		}
 
+		const excursionSnap = this.excursion?.snapshot();
+
 		return {
 			x: this.x,
 			y: this.y,
@@ -1080,6 +1074,8 @@ export class Shape {
 			shiftZ: this.shiftZ,
 			scale: this.scale,
 			scaleOffsetAtSave: this.currentScaleOffset(),
+			scaleExcursionPivotAtSave: excursionSnap?.scaleExcursionPivotAtSave ?? null,
+			rotExcursionInParentAtSave: excursionSnap?.rotExcursionInParentAtSave ?? null,
 			opacity: this.opacity,
 			presence: this.presence,
 			pivotAtSave: piv,
@@ -1205,7 +1201,10 @@ export class Shape {
 	 * computes the target point cloud's pre-position center once without reading `this.localPivot`
 	 * so `pushMorphToShape` and post-`restore()` bridges never recurse on live center pivots.
 	 */
-	inverseWorldPoints(worldPts: readonly Vec3[], centerFromInParent?: (pts: Vec3[]) => Vec3): Vec3[] {
+	inverseWorldPoints(
+		worldPts: readonly Vec3[],
+		centerFromInParent?: (pts: Vec3[]) => Vec3
+	): Vec3[] {
 		if (worldPts.length === 0) return [];
 		if (this.pivotSpec) {
 			return worldPts.map((p) => this.inverseTransformPoint(p, this.pivotSpec));
@@ -1421,6 +1420,7 @@ export class Shape {
 	scaleBy(factor: number): this {
 		const c = this.center();
 		this.scale *= factor;
+		this.#restScale = null;
 		this.parent?.invalidatePivot();
 		return this.moveTo(c);
 	}
@@ -1535,8 +1535,8 @@ export class Shape {
 
 	/**
 	 * Shared two-tween builder for all scale-changing motions (`scaleTo`, `animate.set`, `growFrom`, `pulse`):
-	 * pairs a dynamic body-space `scaleOffsets` tween with the target `Shape` property tween so moved-child
-	 * `Group`s always scale around their live child center while `this.scale` stays a direct `SignalCell`.
+	 * pairs a constant-`Vec3` body-space `scaleOffsets` excursion tween on `Group`s with the target `Shape`
+	 * property tween while keeping `this.scale` a direct scalar `SignalCell`.
 	 */
 	buildScaledAnim(
 		label: string,
@@ -1551,12 +1551,13 @@ export class Shape {
 			) => {
 				fromScale: number;
 				toScale: number;
-				onOffset?: (hasOffset: boolean) => void;
+				onOffset?: (offsetProgress: Param | undefined) => void;
 			} | null;
-			shapeProps: () => Record<string, any>;
+			shapeProps: (offsetProgress: Param | undefined) => Record<string, any>;
 		}
 	): AnimSpec {
 		const progress = new Param(0, { label: `${label}.offset`, min: 0, max: 1 });
+		let offsetProgress: Param | undefined;
 		return {
 			kind: 'group',
 			label,
@@ -1570,9 +1571,19 @@ export class Shape {
 					returnToStart: config.returnToStart,
 					props: onceAtStart(label, (localStartMs, durMs) => {
 						const step = config.resolveStep(progress, localStartMs, durMs);
-						if (!step) return {};
-						const hasOffset = this.pushScalePivotOffset(step.fromScale, step.toScale, progress);
-						step.onOffset?.(hasOffset);
+						if (!step) {
+							offsetProgress = undefined;
+							return {};
+						}
+						this.resolveRestScale(step.fromScale);
+						const hasOffset = this.pushScalePivotOffset(
+							step.fromScale,
+							step.toScale,
+							progress,
+							Boolean(config.returnToStart)
+						);
+						offsetProgress = hasOffset ? progress : undefined;
+						step.onOffset?.(offsetProgress);
 						return hasOffset ? { baseValue: [0, 1] } : {};
 					})
 				},
@@ -1582,7 +1593,7 @@ export class Shape {
 					target: this,
 					skipPrepare: config.skipShapePrepare ?? true,
 					returnToStart: config.returnToStart,
-					props: config.shapeProps
+					props: () => config.shapeProps(offsetProgress)
 				}
 			]
 		};
@@ -1669,11 +1680,121 @@ export class Shape {
 }
 
 /**
+ * Compile-time `Group` excursion pivot tracker (DESIGN.md §3.3).
+ *
+ * Captures the children's live center once when a `Group` leaves its resting scale `s0` (`1` unless
+ * pre-scaled via `scaleBy` / `fitTo`) or its starting orientation (`rotSteps` net quaternion === identity),
+ * holds that fixed `Vec3` across chained steps, and releases it on the step returning to `s0` / starting orientation.
+ * Single-compile invariant: `Scene.build()` compiles once per `Scene` (`RenderTier` switches at seek time without recompiling).
+ */
+class GroupExcursion {
+	readonly #group: Group;
+	#scalePivot: Vec3 | null = null;
+	#rotAbout: Vec3 | null = null;
+
+	constructor(group: Group) {
+		this.#group = group;
+	}
+
+	/** Clears both active excursions when `group.setPivot(...)` updates the explicit pivot. */
+	resetAll(): void {
+		this.#scalePivot = null;
+		this.#rotAbout = null;
+	}
+
+	/** Clears any active rotation excursion when an explicit `{ about }` pivot overrides it. */
+	clearRot(): void {
+		this.#rotAbout = null;
+	}
+
+	/** Stateful compile-time consumer (called once per scale step): resolves & updates `#scalePivot`. */
+	consumeScaleStepPivot(fromScale: number, toScale: number, returnToStart = false): Vec3 {
+		const g = this.#group;
+		if (g.pivotSpec !== undefined) return g.pivotSpec;
+		const baseScale = g.resolveRestScale(fromScale);
+		if (returnToStart) return [...g.rawStepPivot()];
+		const atBaseStart = Math.abs(fromScale - baseScale) <= 1e-6;
+		const atBaseEnd = Math.abs(toScale - baseScale) <= 1e-6;
+		if (atBaseStart || this.#scalePivot === null) {
+			this.#scalePivot = Math.abs(fromScale) <= 1e-6 ? [...g.localPivot] : [...g.rawStepPivot()];
+		}
+		const chosen = this.#scalePivot;
+		if (atBaseEnd) {
+			this.#scalePivot = null;
+		}
+		return chosen;
+	}
+
+	/**
+	 * Stateful compile-time consumer (called once per rotation step): resolves & updates `#rotAbout`,
+	 * releasing when net timeline `rotSteps` return to identity (back to `group`'s base `rotAngle`).
+	 */
+	consumeRotStepAbout(axis: Vec3, angleRad: number, returnToStart = false): Vec3 {
+		const g = this.#group;
+		const freshAbout = () => g.transformLocalPrePos(g.rawStepPivot());
+		if (g.pivotSpec !== undefined || returnToStart) return freshAbout();
+		const curStepsQ = this.#stepsQuatFromTotal(g.timelineQuat);
+		const atBaseStart = GroupExcursion.#isIdentityQuat(curStepsQ);
+		if (atBaseStart || this.#rotAbout === null) {
+			this.#rotAbout = [...freshAbout()];
+		}
+		const chosen = this.#rotAbout;
+		const nextStepsQ = mulQuat(quatFromAxisAngle(axis, angleRad), curStepsQ);
+		if (GroupExcursion.#isIdentityQuat(nextStepsQ)) {
+			this.#rotAbout = null;
+		}
+		return chosen;
+	}
+
+	/** Captures active excursion pivots for `captureState()` / `saveState()`. */
+	snapshot(): {
+		scaleExcursionPivotAtSave: Vec3 | null;
+		rotExcursionInParentAtSave: Vec3 | null;
+	} {
+		this.#group.resolveRestScale();
+		const pos = this.#group.position;
+		return {
+			scaleExcursionPivotAtSave: this.#scalePivot ? ([...this.#scalePivot] as Vec3) : null,
+			rotExcursionInParentAtSave: this.#rotAbout ? addVec(this.#rotAbout, pos) : null
+		};
+	}
+
+	/** Restores active excursion pivots after a `restore()` step compiles. */
+	restoreFromSnapshot(snap: SavedShapeState, targetPos: Vec3): void {
+		const baseScale = this.#group.resolveRestScale(snap.scale);
+		this.#scalePivot =
+			Math.abs(snap.scale - baseScale) <= 1e-6
+				? null
+				: snap.scaleExcursionPivotAtSave
+					? ([...snap.scaleExcursionPivotAtSave] as Vec3)
+					: null;
+		const savedStepsQ = this.#stepsQuatFromTotal(snap.quat);
+		this.#rotAbout = GroupExcursion.#isIdentityQuat(savedStepsQ)
+			? null
+			: snap.rotExcursionInParentAtSave
+				? subVec(snap.rotExcursionInParentAtSave, targetPos)
+				: null;
+	}
+
+	#stepsQuatFromTotal(totalQuat: Quat): Quat {
+		const g = this.#group;
+		if (Math.abs(g.rotAngle) <= 1e-7) return totalQuat;
+		const baseQ = quatFromAxisAngle(g.rotAxis, g.rotAngle);
+		return mulQuat(totalQuat, conjQuat(baseQ));
+	}
+
+	static #isIdentityQuat(q: Quat): boolean {
+		return Math.hypot(q[0], q[1], q[2]) <= 1e-5;
+	}
+}
+
+/**
  * Group of shapes with read-time hierarchy composition (transforms, presence/opacity,
  * `warp`, `clipPlane`) and row, column, and grid layout (`arrange`).
  */
 export class Group extends Shape {
 	override readonly kind: string = 'group';
+	override readonly excursion = new GroupExcursion(this);
 	#cachedPivot: Vec3 | null = null;
 	#bypassOwnTransform = false;
 	#pivotFrozen = false;
@@ -1737,6 +1858,7 @@ export class Group extends Shape {
 
 	override setPivot(pivot: Vec3 | undefined): this {
 		this.invalidatePivot();
+		this.excursion.resetAll();
 		return super.setPivot(pivot);
 	}
 
@@ -1775,15 +1897,7 @@ export class Group extends Shape {
 		}
 	}
 
-	protected override usesDynamicStepPivot(): boolean {
-		return true;
-	}
-
-	override defaultRotAbout(): Vec3 | undefined {
-		return this.stepStartAbout();
-	}
-
-	override rawStepPivot(): Vec3 {
+	rawStepPivot(): Vec3 {
 		return this.pivotSpec ?? this.liveRawPivot();
 	}
 
@@ -1870,11 +1984,11 @@ export class Group extends Shape {
 }
 
 /** Resolves a `Shape`, static `Vec3`, or reactive `() => Vec3` into a 3D world point. */
-export function resolvePoint(
-	target: Shape | Vec3 | (() => Vec3),
-	direction?: Vec3
-): Vec3 {
+export function resolvePoint(target: Shape | Vec3 | (() => Vec3), direction?: Vec3): Vec3 {
 	if (typeof target === 'function') return target();
 	if (Array.isArray(target)) return target;
+	if (!target || typeof target.center !== 'function') {
+		throw new Error('Expected a Shape, [x, y, z] Vec3, or () => Vec3 target.');
+	}
 	return direction ? target.edge(direction) : target.center();
 }

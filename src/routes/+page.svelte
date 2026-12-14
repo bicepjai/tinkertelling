@@ -270,7 +270,6 @@
 			});
 		}
 	});
-
 </script>
 
 <svelte:head>
@@ -284,9 +283,9 @@
 		<header class="hero" bind:this={heroEl}>
 			<h1>Let's stand on the shoulders of the giants.</h1>
 			<p class="lede">
-				Each <strong>Tinkertale</strong> follows a subject through its original papers, authors, and
-				dead ends. A single point on a clean stage unfolds into the visual argument as you scroll,
-				and you can pause at any beat to scrub frames or vary the parameters directly on the stage.
+				Each <strong>Tinkertale</strong> follows a subject through its original papers, authors, and dead
+				ends. A single point on a clean stage unfolds into the visual argument as you scroll, and you
+				can pause at any beat to scrub frames or vary the parameters directly on the stage.
 			</p>
 			<div class="cta-row">
 				<a class="cta-primary" href={resolve('/engine')}>Explore the Engine →</a>
@@ -371,7 +370,7 @@
 		transform: translateY(-1px);
 	}
 
-	@media (max-width: 899px) {
+	@media (max-width: 919px) {
 		.home {
 			align-items: flex-start;
 		}

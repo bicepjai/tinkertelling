@@ -10,13 +10,7 @@
  *   and a pinned decimal point so changing values never jitter.
  */
 import * as THREE from 'three';
-import {
-	boundsFromPoints,
-	clamp,
-	type Bounds3D,
-	type ColorRole,
-	type Vec3
-} from './math.ts';
+import { boundsFromPoints, clamp, type Bounds3D, type ColorRole, type Vec3 } from './math.ts';
 import { Curve, triangulateCurvePieces } from './curve.svelte.ts';
 import {
 	STAGE_UNITS_PER_EM,
@@ -323,11 +317,7 @@ export class LiveNumber extends Shape {
 		for (const slot of slots) {
 			const tris = getGlyphTrisFontUnits(slot.ch);
 			for (const pt of tris) {
-				out.push([
-					(pt[0] + slot.xUnits) * FONT_UNIT_SCALE,
-					pt[1] * FONT_UNIT_SCALE,
-					0
-				]);
+				out.push([(pt[0] + slot.xUnits) * FONT_UNIT_SCALE, pt[1] * FONT_UNIT_SCALE, 0]);
 			}
 		}
 		return out;
@@ -345,8 +335,7 @@ export class LiveNumber extends Shape {
 			this.decimals > 0
 				? -DOT_ADVANCE * 0.5 - intCount * DIGIT_ADVANCE - signW
 				: -intCount * DIGIT_ADVANCE - signW;
-		const rightUnits =
-			this.decimals > 0 ? DOT_ADVANCE * 0.5 + this.decimals * DIGIT_ADVANCE : 0;
+		const rightUnits = this.decimals > 0 ? DOT_ADVANCE * 0.5 + this.decimals * DIGIT_ADVANCE : 0;
 		const corners: Vec3[] = [
 			[leftUnits * FONT_UNIT_SCALE, -355 * FONT_UNIT_SCALE, 0],
 			[rightUnits * FONT_UNIT_SCALE, 355 * FONT_UNIT_SCALE, 0]

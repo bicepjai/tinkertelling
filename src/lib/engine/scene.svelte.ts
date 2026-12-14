@@ -152,11 +152,7 @@ export class Scene {
 
 	constructor(options: SceneOptions) {
 		this.title = options.title;
-		this.camera = new Camera(
-			options.frameWidth ?? 8.2,
-			options.frameHeight ?? 6.8,
-			options.camera
-		);
+		this.camera = new Camera(options.frameWidth ?? 8.2, options.frameHeight ?? 6.8, options.camera);
 		this.defaults = {
 			runTime: options.defaults?.runTime ?? DEFAULT_RUN_TIME,
 			ease: options.defaults?.ease ?? smooth
@@ -344,6 +340,7 @@ export class Scene {
 					for (const shape of this.shapes) {
 						for (const node of shape.family()) {
 							void node.localPivot;
+							node.resolveRestScale();
 						}
 					}
 				}
@@ -573,7 +570,9 @@ export class Scene {
 	 */
 	seek(targetMs: number, opts?: { beatIndex?: number; skipRefresh?: boolean }): void {
 		if (!Number.isFinite(targetMs)) {
-			throw new Error(`Scene.seek() requires a finite timestamp in milliseconds (got ${targetMs}).`);
+			throw new Error(
+				`Scene.seek() requires a finite timestamp in milliseconds (got ${targetMs}).`
+			);
 		}
 		if (!this.#built) this.build();
 		const ms = clamp(targetMs, 0, this.durationMs);

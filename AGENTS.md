@@ -31,10 +31,11 @@
      - Leave `code` unset on beats (typeset all equations directly on the stage via `Formula(String.raw\`...\`)`).
      - Leave `tinkerPrompt` unset whenever slider/toggle labels already speak for themselves; include `tinkerPrompt` only when posing a genuine "what-if" question or invariant test.
      - Use `section` / `kicker` only for real historical or structural context (e.g., `"Riemann · 1859"`), never decorative monospace eyebrows, fake telemetry badges, emojis, or UI-chrome narration.
-6. **Assess Reviews Against `DESIGN.md` & Communicate via Block Diagrams (Never Essays):**
+6. **Assess Reviews Against `DESIGN.md`, Reject Churn & Communicate via Block Diagrams (Never Essays):**
    - **Block diagrams over essays:** Always explain architecture, coordinate math, and review assessments with concise ASCII block diagrams and tables — never walls of prose.
-   - When given a code or design review, **do NOT blindly execute every bullet**. First weigh each item against [`DESIGN.md`](./DESIGN.md), the 3-layer separation (`$lib/engine` · `$lib/story` · `$lib/ui`), existing test invariants, and explicit product decisions (`RenderTier` in `$lib/engine` for default fallbacks + artist-authored morphs in `scene.svelte.ts`, unified live-center pivot law for `scale` + `rotate`, Beat section headers, fonts strictly in `$lib/ui`).
-   - Accept genuine bugs/improvements, **push back explicitly** on suggestions that blur layer boundaries or undo intentional product choices, and audit every existing call-site whenever a primitive's behavior changes.
+   - **Zero churn — commit to one robust design & reject nitpicks directly:** When given a review, **do NOT blindly execute bullets or bounce non-bug churn back to the user**. Weigh every item against [`DESIGN.md`](./DESIGN.md), the 3-layer separation (`$lib/engine` · `$lib/story` · `$lib/ui`), existing test invariants, and explicit product decisions (`RenderTier` in `$lib/engine`, `DESIGN.md §3.3` single-shape live-center & `Group` excursion pivot law, Beat section headers, fonts strictly in `$lib/ui`). Once all gates pass and `DESIGN.md` defines a coherent rule, reject file-shuffling refactors, cosmetic nits, and speculative edge-case rewrites outright.
+   - **Verify every transform claim in world/stage `(center, span)` first:** Never accept a transform, pivot, or morph "bug" probe from local-coordinate assertions alone — compute the actual visible stage `(center, width/height)` at each step before classifying it (e.g., scaling a pre-scaled `g.scale = 0.5` group to `scale = 1` is a `2×` zoom around its visible center, not its `0.5` rest pose).
+   - Accept only proven bugs or clear structural simplifications, **push back explicitly** on anything that blurs layer boundaries or churns working code, and audit every existing call-site whenever a primitive's behavior genuinely changes.
 
 ---
 
@@ -84,7 +85,7 @@ See [`src/routes/engine/scene.svelte.ts`](./src/routes/engine/scene.svelte.ts), 
 ### C. Motion Verbs & Rate Functions
 | Verb | Usage |
 | :--- | :--- |
-| **Creation / Presence** | `draw(curve)`, `erase(curve)`, `drawThenFill(curve, fillOpacity)`, `write(formulaOrCurve, { lagRatio? })`, `fadeIn(shape, { shift? })`, `fadeOut(shape, { shift? })`, `growFrom(shape, origin)` |
+| **Creation / Presence** | `draw(curve)`, `erase(curve)`, `drawThenFill(curve, fillOpacity)`, `write(formulaOrCurve, { lagRatio? })`, `fadeIn(shape, { shift? })`, `fadeOut(shape, { shift? })`, `growFrom(shape, origin?)` |
 | **Transform & Style** | `morph(curveOrSurface, nextForm, { arcAngle?, tiers?, samplesByTier? })`, `replace(fromShape, toShape, opts?)`, `transformMatching(fromGroup, toGroup, { arcAngle?, keyMap?, tiers?, samplesByTier? })` *(retires `fromGroup` via `presence = 0` while children retain their own `presence`, so fading `fromGroup` back in restores its parts; defaults to `'crossfade'` glide on `'mobile'`, `'morph'` on `'desktop'`/`'video'`)*, `recolor(shape, toRole)`, `restore(shape, { state? })`, `rotate(shape, angleRad, { axis?, about? })`, `moveAlong(shape, curve)`, `setWireframe(surfaceOrSolid, wf)` |
 | **Emphasis** | `pulse(shape, scaleFactor?)`, `indicate(shape, toRole?, scaleFactor?)`, `wiggle(shape, { angleRad?, nWiggles? })`, `flash(curve)` |
 | **Composition** | `parallel(...anims)`, `sequence(...anims)`, `stagger(groupOrItems, buildFn, lagRatio?, opts?)`, plus `window: [start01, end01]` & `delay` on any motion |
@@ -114,9 +115,18 @@ src/routes/tinkertales/<slug>/
    - **`story.svelte.ts`**: Calls `defineStory(...)` from **`$lib/story`** pairing beats with narrative prose, `tinker` `Param` controls, `attaches`, and `callouts` (**zero `$lib/ui` / zero Svelte / zero screen zones**).
    - **`+page.svelte`** *(+ optional `ui-config.ts`)*: Thin wrapper importing `{ StoryPlayer } from '$lib/ui'` and mounting `<StoryPlayer {story} ui={...} />`.
 2. Link the new Tinkertale card on `src/routes/tinkertales/+page.svelte` (using `resolve('/tinkertales/<slug>')`).
-3. Run ALL THREE verification checks before finishing:
+3. Run ALL FOUR verification checks before finishing:
    ```sh
-   npm test
+   npm run format:check
    npm run check
+   npm test
    npm run build
    ```
+
+---
+
+## 4. Daily Engineering Logs (`docs/daily-logs/`)
+
+- Maintain date-stamped daily activity logs at [`docs/daily-logs/YYYY-MM-DD.md`](./docs/daily-logs/README.md) (indexed in `docs/daily-logs/README.md`).
+- Log all architectural decisions, engine/story/UI work, accepted bug fixes, rejected review churn, and open items in concise ASCII block diagrams + tables (never prose essays).
+- Update today's `docs/daily-logs/YYYY-MM-DD.md` as work completes, and compile/finalize each day's log every night at **11:50 PM** (`50 23 * * *`).

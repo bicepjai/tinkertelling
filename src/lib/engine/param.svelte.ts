@@ -102,7 +102,12 @@ export class Param {
 		return {
 			set: (
 				target: number,
-				opts: { runTime?: number; rateFunc?: RateFunc; delay?: number; window?: [number, number] } = {}
+				opts: {
+					runTime?: number;
+					rateFunc?: RateFunc;
+					delay?: number;
+					window?: [number, number];
+				} = {}
 			): AnimSpec => ({
 				kind: 'tween',
 				label: `Param(${this.label} → ${target})`,

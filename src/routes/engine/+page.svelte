@@ -4,10 +4,18 @@
 	import { engineUI } from './ui-config.ts';
 
 	let mode = $state<DeckLayoutMode>('auto');
-	let winW = $state(1280);
+	let winW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
 	const effectiveMobile = $derived(
 		mode === 'mobile' ? true : mode === 'desktop' ? false : winW < SHELL_LAYOUT.mobileBreakPx
 	);
+	const activeMode = $derived<'mobile' | 'desktop'>(effectiveMobile ? 'mobile' : 'desktop');
+
+	$effect.pre(() => {
+		document.documentElement.dataset.previewMode = activeMode;
+		return () => {
+			delete document.documentElement.dataset.previewMode;
+		};
+	});
 
 	const { story } = createEngineStory();
 </script>
@@ -18,10 +26,10 @@
 	<title>Engine · API Walkthrough · Tinkertelling</title>
 </svelte:head>
 
-<div class="mode-toggle" role="group" aria-label="Preview layout mode">
+<div class="mode-toggle" data-mode={activeMode} role="group" aria-label="Preview layout mode">
 	<button
 		type="button"
-		class={['mode-pill', !effectiveMobile && 'active']}
+		class={['mode-pill', 'pill-desktop', !effectiveMobile && 'active']}
 		aria-pressed={!effectiveMobile}
 		onclick={() => (mode = 'desktop')}
 	>
@@ -29,7 +37,7 @@
 	</button>
 	<button
 		type="button"
-		class={['mode-pill', effectiveMobile && 'active']}
+		class={['mode-pill', 'pill-mobile', effectiveMobile && 'active']}
 		aria-pressed={effectiveMobile}
 		onclick={() => (mode = 'mobile')}
 	>
@@ -37,7 +45,7 @@
 	</button>
 </div>
 
-<StoryPlayer {story} {mode} ui={engineUI} />
+<StoryPlayer {story} mode={activeMode} ui={engineUI} />
 
 <style>
 	.mode-toggle {
@@ -52,6 +60,10 @@
 		border-radius: 999px;
 		background: var(--hud-bg);
 		border: 1px solid var(--hud-border);
+	}
+
+	.mode-toggle[data-mode='mobile'] {
+		top: 0.9rem;
 	}
 
 	.mode-pill {
@@ -78,14 +90,14 @@
 		color: var(--bg-dark);
 	}
 
-	@media (max-width: 680px) {
-		.mode-toggle {
+	@media (max-width: 740px) {
+		.mode-toggle[data-mode='mobile'] {
 			top: 0.48rem;
-			right: 3.1rem;
+			right: calc(max(0px, 50vw - 206px) + 3.1rem);
 			padding: 0.18rem;
 		}
 
-		.mode-pill {
+		.mode-toggle[data-mode='mobile'] .mode-pill {
 			font-size: 0.68rem;
 			padding: 0.22rem 0.58rem;
 		}

@@ -8,7 +8,10 @@
 		"build": "vite build",
 		"preview": "vite preview --port 5200",
 		"prepare": "svelte-kit sync || echo ''",
-		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"knip": "knip",
+		"format": "prettier --write src tests vite.config.ts knip.json package.json tsconfig.json",
+		"format:check": "prettier --check src tests vite.config.ts knip.json package.json tsconfig.json",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && knip",
 		"test": "node tests/verify-engine.mjs"
 	},
 	"devDependencies": {
@@ -18,7 +21,10 @@
 		"@sveltejs/kit": "^3.2.0",
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
 		"@types/three": "^0.170.0",
+		"knip": "^6.55.0",
 		"mathjax-full": "^3.2.1",
+		"prettier": "^3.10.2",
+		"prettier-plugin-svelte": "^4.2.0",
 		"svelte": "^5.57.3",
 		"svelte-check": "^4.7.8",
 		"typescript": "^6.0.3",

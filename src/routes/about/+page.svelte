@@ -15,16 +15,16 @@
 		</p>
 		<ul>
 			<li>
-				<strong>Real sourced history:</strong> Every chapter follows original papers, letters, and
-				books, with numbered citations and honest notes where historians disagree.
+				<strong>Real sourced history:</strong> Every chapter follows original papers, letters, and books,
+				with numbered citations and honest notes where historians disagree.
 			</li>
 			<li>
 				<strong>One continuous visual:</strong> A single point unfolds and transforms across ideas as
 				you scroll or scrub any frame along the timeline.
 			</li>
 			<li>
-				<strong>Live tinkering:</strong> Key parameters stay live on the stage so you can vary
-				numbers yourself and watch what changes vs. what stays invariant.
+				<strong>Live tinkering:</strong> Key parameters stay live on the stage so you can vary numbers
+				yourself and watch what changes vs. what stays invariant.
 			</li>
 		</ul>
 	</div>

@@ -28,12 +28,7 @@
 	const resolvedUI = $derived(resolveStoryUI(story, ui));
 </script>
 
-<Deck
-	scene={story.scene}
-	{mode}
-	{paperMix}
-	idle={story.idle ?? true}
->
+<Deck scene={story.scene} {mode} {paperMix} idle={story.idle ?? true}>
 	{#snippet header()}
 		{#if story.kicker}
 			<p class="story-kicker">{story.kicker}</p>

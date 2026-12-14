@@ -90,9 +90,7 @@
 			goRight = true;
 		}
 
-		const rawBoxX = goRight
-			? p.x + Math.abs(offset[0]) * k
-			: p.x - Math.abs(offset[0]) * k - boxW;
+		const rawBoxX = goRight ? p.x + Math.abs(offset[0]) * k : p.x - Math.abs(offset[0]) * k - boxW;
 		const rawBoxY = p.y + offset[1] * k - boxH * 0.5;
 
 		const boxX = clamp(rawBoxX, leftSafe, Math.max(leftSafe, cam.width - rightSafe - boxW));

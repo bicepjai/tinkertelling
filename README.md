@@ -1,29 +1,8 @@
 # Tinkertelling
 
-Interactive visual-history stories you can scroll, scrub, and tinker with — built on a strict 3-layer architecture so every Story authored once in TypeScript plays interactively on the web today (Desktop & Mobile) and exports cleanly to video later.
+Interactive visual-history stories you can scroll, scrub, and tinker with — built on a strict 3-layer architecture (`$lib/engine` · `$lib/story` · `$lib/ui`) so every Story authored once in TypeScript plays interactively on the web today (Desktop & Mobile) and exports cleanly to video later.
 
-```text
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ 1. ENGINE  ($lib/engine)             Pure math, 3D/2D primitives, Actors,    │
-│                                      RenderTier ('mobile'|'desktop'|'video') │
-│                                      default fallbacks, morph, scene.seek()  │
-└───────────────────────────────────────▲──────────────────────────────────────┘
-                                        │ 0 DOM · 0 CSS · 0 UI
-┌───────────────────────────────────────┴──────────────────────────────────────┐
-│ 2. STORY   ($lib/story + tinkertales/<slug>/)                                │
-│    • scene.svelte.ts (+ tale helpers) : Artist-authored complex geometry,    │
-│                                         Actors & morphs (or Engine defaults) │
-│    • story.svelte.ts                  : Beat hooks, Tinker Params, callouts  │
-└───────────────────┬──────────────────────────────────────────┬───────────────┘
-                    │ tier = 'mobile' | 'desktop'              │ tier = 'video'
-                    ▼                                          ▼
-┌────────────────────────────────────────┐  ┌──────────────────────────────────┐
-│ 3A. WEB UI ($lib/ui + ui-config.ts)    │  │ 3B. VIDEO RENDERER (offline)     │
-│     Cards, Sliders, Fonts, Palettes    │  │     High-density 60fps export    │
-└────────────────────────────────────────┘  └──────────────────────────────────┘
-```
-
-- **[`DESIGN.md`](./DESIGN.md):** System block diagrams, 3-layer boundaries, `RenderTier` contract, unified live-center pivot law, and review discipline.
+- **[`DESIGN.md`](./DESIGN.md):** Authoritative system block diagrams, 3-layer boundaries, `RenderTier` contract, single-shape & `Group` pivot law, and review discipline.
 - **[`AGENTS.md`](./AGENTS.md):** Authoring contract & complete public API reference for building Tinkertales.
 - **[`CLAUDE.md`](./CLAUDE.md):** Agent instructions, block-diagram communication rule, & design-first review rules.
 

@@ -9,17 +9,13 @@
 	/* Sunlit shallow-lagoon drafting palette (when paperMix = 1) */
 	--bg-paper: #ecf7f5;
 	--ink-paper: #07222b;
-	--muted-paper: #376470;
+	--muted-paper: #34606b;
 
 	/* Continuous theme mix (0 = deep reef dark, 1 = sunlit lagoon paper), driven by any lesson Param */
 	--paper-mix: 0;
 	--bg: color-mix(in srgb, var(--bg-paper) calc(var(--paper-mix) * 100%), var(--bg-dark));
 	--ink: color-mix(in srgb, var(--ink-paper) calc(var(--paper-mix) * 100%), var(--ink-dark));
-	--muted: color-mix(
-		in srgb,
-		var(--muted-paper) calc(var(--paper-mix) * 100%),
-		var(--muted-dark)
-	);
+	--muted: color-mix(in srgb, var(--muted-paper) calc(var(--paper-mix) * 100%), var(--muted-dark));
 	--hairline: color-mix(in srgb, var(--ink) 16%, transparent);
 	--prose-ink: color-mix(
 		in srgb,
@@ -69,17 +65,17 @@
 	--hud-ink: #eef9fa;
 	--hud-muted: #7fb0bc;
 
-	/* Luminous Ocean Coral stage & dial roles (resolved into Palette for WebGL & SVG; paper roles >= 5.5:1 WCAG AA) */
+	/* Luminous Ocean Coral stage & dial roles (resolved into Palette for WebGL & SVG; paper roles >= 5.8:1 WCAG AA) */
 	--role-accent-dark: #ff9f2e;
-	--role-accent-paper: #9e4b00;
+	--role-accent-paper: #944600;
 	--role-secondary-dark: #20ddf0;
-	--role-secondary-paper: #006880;
+	--role-secondary-paper: #00647a;
 	--role-tertiary-dark: #eb5ca8;
 	--role-tertiary-paper: #9e155e;
 	--role-positive-dark: #4ae89c;
-	--role-positive-paper: #0a6e42;
+	--role-positive-paper: #08693e;
 	--role-danger-dark: #ff5b36;
-	--role-danger-paper: #b5280c;
+	--role-danger-paper: #ab250a;
 
 	/* Convenience aliases for site chrome */
 	--accent: var(--role-accent-dark);
@@ -98,21 +94,21 @@
 	--muted-dark: #9c9892;
 	--bg-paper: #f2efe9;
 	--ink-paper: #171616;
-	--muted-paper: #5e5a55;
+	--muted-paper: #56524d;
 	--hud-bg: rgba(28, 27, 26, 0.94);
 	--hud-border: rgba(255, 255, 255, 0.1);
 	--hud-ink: #f6f4f0;
 	--hud-muted: #9c9892;
 	--role-accent-dark: #ffbe3b;
-	--role-accent-paper: #8c5200;
+	--role-accent-paper: #834c00;
 	--role-secondary-dark: #3fa9ff;
-	--role-secondary-paper: #095ead;
+	--role-secondary-paper: #0858a1;
 	--role-tertiary-dark: #ff8a3d;
-	--role-tertiary-paper: #9e3d06;
+	--role-tertiary-paper: #963905;
 	--role-positive-dark: #3be8b0;
-	--role-positive-paper: #066749;
+	--role-positive-paper: #056345;
 	--role-danger-dark: #ff4b4b;
-	--role-danger-paper: #ba1e1e;
+	--role-danger-paper: #b01b1b;
 	--needle: #ff4b4b;
 }
 

@@ -22,7 +22,12 @@
  *     to preserve the exact `(beatIndex, phase, progress)` without skipping beats or losing Tinker.
  */
 import { clamp, lerp, smooth } from '$lib/engine';
-import { SHELL_LAYOUT, UI_DEFAULTS, type MobileCardZone, type TinkerPlace } from './deck-context.ts';
+import {
+	SHELL_LAYOUT,
+	UI_DEFAULTS,
+	type MobileCardZone,
+	type TinkerPlace
+} from './deck-context.ts';
 
 export const UNWIND_OVERLAP_PX = 150;
 export const TINKER_PLAY_DWELL_SEC = 1.5;
@@ -132,10 +137,7 @@ export function buildScrollPhaseTable(
 	);
 	const exitSpanPx = Math.max(260, Math.round(clamp(h * (isMobile ? 0.62 : 0.68), 280, 600)));
 	const pxPerSec = isMobile ? 300 : 410;
-	const tinkerSpanBasePx = Math.max(
-		280,
-		Math.round(clamp(h * (isMobile ? 0.56 : 0.62), 300, 560))
-	);
+	const tinkerSpanBasePx = Math.max(280, Math.round(clamp(h * (isMobile ? 0.56 : 0.62), 300, 560)));
 
 	const rows: BeatPhaseRow[] = [];
 	const phaseStopsY: number[] = [];
@@ -150,10 +152,7 @@ export function buildScrollPhaseTable(
 
 		const durSec = Math.max(0.2, (b.endMs - b.startMs) / 1000);
 		const weight = Math.max(0.25, b.weight ?? 1);
-		const animSpanPx = Math.max(
-			UNWIND_OVERLAP_PX + 90,
-			Math.round(durSec * pxPerSec * weight)
-		);
+		const animSpanPx = Math.max(UNWIND_OVERLAP_PX + 90, Math.round(durSec * pxPerSec * weight));
 		const animStartY = cardEndY;
 		const animEndY = animStartY + animSpanPx;
 
@@ -262,7 +261,11 @@ export function evaluateScrollPhase(
 		timelineMs = row.startMs;
 
 		if (idx === 0) {
-			const exitFrac = clamp((y - row.cardCenterY) / Math.max(1, row.cardEndY - row.cardCenterY), 0, 1);
+			const exitFrac = clamp(
+				(y - row.cardCenterY) / Math.max(1, row.cardEndY - row.cardCenterY),
+				0,
+				1
+			);
 			subProgress = exitFrac;
 			cardOffsetVh = lerp(0, -108, exitFrac);
 			cardOpacity = exitFrac < 0.72 ? 1 : 1 - smooth((exitFrac - 0.72) / 0.28);
@@ -329,11 +332,7 @@ export function evaluateScrollPhase(
 		}
 
 		// Upward overlapping `150px` unwind when scrolling back up out of Beat `idx`'s Tinker phase
-		if (
-			row.hasTinker &&
-			activeTinkerBeat === row.index &&
-			row.animEndY - y < UNWIND_OVERLAP_PX
-		) {
+		if (row.hasTinker && activeTinkerBeat === row.index && row.animEndY - y < UNWIND_OVERLAP_PX) {
 			const distIntoAnim = row.animEndY - y;
 			const fadeOut = clamp(distIntoAnim / UNWIND_OVERLAP_PX, 0, 1);
 			tinkerBeatIndex = row.index;
@@ -391,9 +390,7 @@ export function resolveScrollStep(
 		nextTinkerBeat = null;
 	}
 	const state =
-		nextTinkerBeat === prevTinkerBeat
-			? probe
-			: evaluateScrollPhase(table, scrollY, nextTinkerBeat);
+		nextTinkerBeat === prevTinkerBeat ? probe : evaluateScrollPhase(table, scrollY, nextTinkerBeat);
 	return { activeTinkerBeat: nextTinkerBeat, state };
 }
 
@@ -563,7 +560,8 @@ export function tinkerReservedRectPx(
 		const rows = hasWideSelect
 			? 1 + Math.ceil(Math.max(0, clampedControls - 1) / 2)
 			: Math.ceil(clampedControls / 2);
-		const stripW = clampedControls === 1 ? Math.min(464, viewportW - 32) : Math.min(696, viewportW - 32);
+		const stripW =
+			clampedControls === 1 ? Math.min(464, viewportW - 32) : Math.min(696, viewportW - 32);
 		const stripH = 18 + promptPx + rows * 32;
 		const left = Math.round((viewportW - stripW) * 0.5);
 		const top = place === 'top' ? topClear : viewportH - bottomClear - stripH;

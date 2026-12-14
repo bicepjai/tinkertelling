@@ -10,7 +10,13 @@
  */
 import type { EasingParam, Timeline } from 'animejs';
 import { clamp } from './math.ts';
-import { resolveEaseFn, smooth, toAnimeEase, toReturnWave, type RateFunc } from './rate-functions.ts';
+import {
+	resolveEaseFn,
+	smooth,
+	toAnimeEase,
+	toReturnWave,
+	type RateFunc
+} from './rate-functions.ts';
 
 export const DEFAULT_RUN_TIME = 1.0;
 
@@ -31,9 +37,7 @@ export type TweenSpec = MotionTiming & {
 	kind: 'tween';
 	label: string;
 	target: Record<string, any>;
-	props:
-		| Record<string, any>
-		| ((localStartMs: number, durationMs: number) => Record<string, any>);
+	props: Record<string, any> | ((localStartMs: number, durationMs: number) => Record<string, any>);
 	/** Fallback easing used when neither `spec.rateFunc` nor an enclosing group/play `rateFunc` is provided. */
 	defaultRateFunc?: RateFunc | EasingParam;
 	/** Enforces a `0 -> 1 -> 0` return-to-baseline wave (`pulse`, `indicate`) even when `play()` passes a monotonic `rateFunc`. */
@@ -137,9 +141,7 @@ export function compileToTimeline(
 			? (t: number) => {
 					if (t <= 0 || t >= 1) return 0;
 					const u =
-						resolvedWaveEase && Math.abs(resolvedWaveEase(1) - 1) < 1e-3
-							? resolvedWaveEase(t)
-							: t;
+						resolvedWaveEase && Math.abs(resolvedWaveEase(1) - 1) < 1e-3 ? resolvedWaveEase(t) : t;
 					return spec.waveFn!(u);
 				}
 			: spec.returnToStart
@@ -206,10 +208,7 @@ export function compileToTimeline(
 	const count = spec.animations.length;
 	if (count === 0) return localStartMs;
 
-	const natSpan = naturalDurationSec(
-		{ ...spec, runTime: undefined },
-		defaults
-	);
+	const natSpan = naturalDurationSec({ ...spec, runTime: undefined }, defaults);
 	const scaleFactor =
 		requestedDurSec !== undefined && natSpan > 1e-6 ? requestedDurSec / natSpan : 1;
 	const nextGroupEase = spec.rateFunc ?? inheritedGroupEase;
@@ -226,9 +225,7 @@ export function compileToTimeline(
 		const childTargetSec = childNatSec * scaleFactor;
 		const scaledDelaySec = (child.delay ?? 0) * scaleFactor;
 		const scaledChild: AnimSpec =
-			child.delay !== undefined && scaleFactor !== 1
-				? { ...child, delay: scaledDelaySec }
-				: child;
+			child.delay !== undefined && scaleFactor !== 1 ? { ...child, delay: scaledDelaySec } : child;
 		const childStartMs = localStartMs + Math.round(cursorOffsetMs);
 
 		const end = compileToTimeline(

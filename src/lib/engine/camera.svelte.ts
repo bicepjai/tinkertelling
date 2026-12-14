@@ -6,13 +6,7 @@
  * it frames geometry strictly inside `width x height` minus `safeInsets`.
  */
 import { SignalCell } from './compile-batch.svelte.ts';
-import {
-	boxCorners,
-	clamp,
-	mergeBounds,
-	type Bounds3D,
-	type Vec3
-} from './math.ts';
+import { boxCorners, clamp, mergeBounds, type Bounds3D, type Vec3 } from './math.ts';
 import type { Shape } from './shape.svelte.ts';
 
 export type CameraPose = {
@@ -167,11 +161,7 @@ export class Camera {
 	project(point: Vec3): { x: number; y: number; depth: number; scale: number } {
 		const s = this.pixelsPerUnit;
 		const [dx, dy] = this.pixelOffset;
-		const [rx, ry, rz] = this.rotate([
-			point[0] - this.x,
-			point[1] - this.y,
-			point[2] - this.z
-		]);
+		const [rx, ry, rz] = this.rotate([point[0] - this.x, point[1] - this.y, point[2] - this.z]);
 		const k = perspectiveScale(rz, this.eyeDistance);
 		return {
 			x: this.width * 0.5 + dx + rx * k * s,
@@ -221,7 +211,11 @@ export class Camera {
 		let maxHalfW = 0.25;
 		let maxHalfH = 0.25;
 		for (const corner of boxCorners(box)) {
-			const [rx, ry, rz] = this.rotate([corner[0] - cx, corner[1] - cy, corner[2] - cz], yaw, pitch);
+			const [rx, ry, rz] = this.rotate(
+				[corner[0] - cx, corner[1] - cy, corner[2] - cz],
+				yaw,
+				pitch
+			);
 			const k = perspectiveScale(rz, eye);
 			maxHalfW = Math.max(maxHalfW, Math.abs(rx * k));
 			maxHalfH = Math.max(maxHalfH, Math.abs(ry * k));

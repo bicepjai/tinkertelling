@@ -25,13 +25,7 @@ export interface CompiledFormulaPayload {
 	readonly parts: readonly CompiledFormulaPart[];
 }
 
-function subdivideQuad(
-	p0: Point2D,
-	p1: Point2D,
-	p2: Point2D,
-	out: Point2D[],
-	depth = 0
-): void {
+function subdivideQuad(p0: Point2D, p1: Point2D, p2: Point2D, out: Point2D[], depth = 0): void {
 	const mx = 0.25 * p0[0] + 0.5 * p1[0] + 0.25 * p2[0];
 	const my = 0.25 * p0[1] + 0.5 * p1[1] + 0.25 * p2[1];
 	const chordX = 0.5 * (p0[0] + p2[0]);
@@ -55,14 +49,8 @@ function subdivideCubic(
 	out: Point2D[],
 	depth = 0
 ): void {
-	const dev1 = Math.hypot(
-		p1[0] - (2 * p0[0] + p3[0]) / 3,
-		p1[1] - (2 * p0[1] + p3[1]) / 3
-	);
-	const dev2 = Math.hypot(
-		p2[0] - (p0[0] + 2 * p3[0]) / 3,
-		p2[1] - (p0[1] + 2 * p3[1]) / 3
-	);
+	const dev1 = Math.hypot(p1[0] - (2 * p0[0] + p3[0]) / 3, p1[1] - (2 * p0[1] + p3[1]) / 3);
+	const dev2 = Math.hypot(p2[0] - (p0[0] + 2 * p3[0]) / 3, p2[1] - (p0[1] + 2 * p3[1]) / 3);
 	if (depth >= 8 || 0.75 * Math.max(dev1, dev2) <= BEZIER_FLATNESS_UNITS) {
 		out.push(p3);
 		return;

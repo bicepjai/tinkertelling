@@ -195,9 +195,7 @@
 		{/each}
 
 		{#each marks as mark (mark.id)}
-			<span
-				class={['beat-mark', mark.pos <= progress && 'passed']}
-				style:left="{mark.pos * 100}%"
+			<span class={['beat-mark', mark.pos <= progress && 'passed']} style:left="{mark.pos * 100}%"
 			></span>
 		{/each}
 
@@ -359,8 +357,8 @@
 		display: none;
 	}
 
-	@media (max-width: 600px) {
-		.story-text {
+	@media (max-width: 919px) {
+		:global(.deck[data-mode='auto']) .story-text {
 			display: none;
 		}
 	}

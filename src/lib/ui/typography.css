@@ -14,12 +14,12 @@
 @import '@fontsource/ibm-plex-mono/500.css';
 
 :root {
-	--font-display: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui,
-		sans-serif;
-	--font-body: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui,
-		sans-serif;
-	--font-prose: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui,
-		sans-serif;
+	--font-display:
+		'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif;
+	--font-body:
+		'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif;
+	--font-prose:
+		'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif;
 	--font-code: 'IBM Plex Mono', ui-monospace, monospace;
 	--font-mono: var(--font-code);
 }

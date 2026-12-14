@@ -170,7 +170,9 @@ function pointInPolygon2D(pt: THREE.Vector2, poly: readonly THREE.Vector2[]): bo
 	return inside;
 }
 
-function extractUniqueLoop(pts: readonly Vec3[]): { unique3D: Vec3[]; normal: Vec3; center: Vec3 } | null {
+function extractUniqueLoop(
+	pts: readonly Vec3[]
+): { unique3D: Vec3[]; normal: Vec3; center: Vec3 } | null {
 	let count = pts.length;
 	if (count >= 3 && distVec(pts[0], pts[count - 1]) < 1e-5) {
 		count--;
@@ -544,7 +546,8 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 	/** Single authoritative sample-count rule across rest forms, crossfades, and contour morphs. */
 	#resolveTierSamples(stepIdx?: number): number {
 		const tier = this.effectiveRenderTier;
-		const override = stepIdx !== undefined ? this.morphMeta[stepIdx]?.samplesByTier?.[tier] : undefined;
+		const override =
+			stepIdx !== undefined ? this.morphMeta[stepIdx]?.samplesByTier?.[tier] : undefined;
 		if (override !== undefined) return Math.max(2, Math.round(override));
 		if (tier === 'video') return Math.max(this.samples, 128);
 		if (tier === 'mobile') return Math.min(this.samples, 48);
@@ -688,24 +691,26 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 		const stepSamples = this.#resolveTierSamples(k);
 		if (congruent && Math.abs(meta.arcAngle) <= 1e-6) {
 			const entryA = this.#ensureFormEntry(k, stepSamples);
-			const scaleAB = metaA.span > 1e-6 ? metaB.span / metaA.span : 1;
+			const entryB = this.#ensureFormEntry(k + 1, stepSamples);
+			const scaleAB = entryA.span > 1e-6 ? entryB.span / entryA.span : 1;
 			return {
 				activeEntry: entryA,
-				glideCenter: lerpVec(entryA.center, metaB.center, frac),
+				glideCenter: lerpVec(entryA.center, entryB.center, frac),
 				activeScale: lerp(1, scaleAB, frac)
 			};
 		}
 		if (this.#resolveStepStrategy(k) === 'crossfade') {
+			const entryA = this.#ensureFormEntry(k, stepSamples);
+			const entryB = this.#ensureFormEntry(k + 1, stepSamples);
 			const glideCenter = lerpVecArc(
-				metaA.center,
-				metaB.center,
+				entryA.center,
+				entryB.center,
 				frac,
 				meta.arcAngle,
 				meta.arcAxis
 			);
-			const curSpan = lerp(metaA.span, metaB.span, frac);
-			const activeIdx = frac < 0.5 ? k : k + 1;
-			const activeEntry = this.#ensureFormEntry(activeIdx, stepSamples);
+			const curSpan = lerp(entryA.span, entryB.span, frac);
+			const activeEntry = frac < 0.5 ? entryA : entryB;
 			const activeScale = activeEntry.span > 1e-6 ? curSpan / activeEntry.span : 1;
 			return { activeEntry, glideCenter, activeScale };
 		}
@@ -929,269 +934,275 @@ export class Curve extends Shape implements MorphableShape<PathInput> {
 			sync: (ctx: WebGLFrameContext) =>
 				this.#withEvalPass(() => {
 					const opacity = this.effectiveOpacity;
-				if (opacity < 0.01) {
-					if (line) {
-						line.visible = false;
-						line.geometry.instanceCount = 0;
+					if (opacity < 0.01) {
+						if (line) {
+							line.visible = false;
+							line.geometry.instanceCount = 0;
+						}
+						if (flash) flash.visible = false;
+						if (fill) fill.visible = false;
+						return;
 					}
-					if (flash) flash.visible = false;
-					if (fill) fill.visible = false;
-					return;
-				}
 
-				const sw = this.effectiveStrokeWidth;
-				const wantsStroke = sw > 0.01;
-				const wantsFill = this.fillOpacity > 0.01;
-				const wantsFlash = this.flashProgress >= 0 && this.flashProgress <= 1;
-				const sfOrderBase = this.overlayRenderOrder();
-				const isOverlay = sfOrderBase !== null;
+					const sw = this.effectiveStrokeWidth;
+					const wantsStroke = sw > 0.01;
+					const wantsFill = this.fillOpacity > 0.01;
+					const wantsFlash = this.flashProgress >= 0 && this.flashProgress <= 1;
+					const sfOrderBase = this.overlayRenderOrder();
+					const isOverlay = sfOrderBase !== null;
 
-				// Fast path: static/integer-cursor, congruent affine glide, or `'crossfade'` tier reuses cached local triangulation!
-				const lastForm = this.forms.length - 1;
-				const clampedCursor = clamp(this.morphCursor, 0, lastForm);
-				const kStep = Math.min(lastForm, Math.floor(clampedCursor));
-				const cursorFrac = clampedCursor - kStep;
-				const fullUnwarpedFill =
-					wantsFill &&
-					this.drawStart <= 1e-4 &&
-					this.drawEnd >= 0.9999 &&
-					!this.#hasAnyWarp();
+					// Fast path: static/integer-cursor, congruent affine glide, or `'crossfade'` tier reuses cached local triangulation!
+					const lastForm = this.forms.length - 1;
+					const clampedCursor = clamp(this.morphCursor, 0, lastForm);
+					const kStep = Math.min(lastForm, Math.floor(clampedCursor));
+					const cursorFrac = clampedCursor - kStep;
+					const fullUnwarpedFill =
+						wantsFill && this.drawStart <= 1e-4 && this.drawEnd >= 0.9999 && !this.#hasAnyWarp();
 
-				let cachedWorldFillPts: Vec3[] | null = null;
-				if (fullUnwarpedFill) {
-					if (cursorFrac < 1e-5 || kStep >= lastForm) {
-						const stepSamples = this.#resolveTierSamples(kStep > 0 ? kStep - 1 : 0);
-						const cacheEntry = this.#ensureFormEntry(kStep, stepSamples);
-						const localTris = this.#ensureEntryTris(cacheEntry);
-						if (localTris.length >= 3) {
-							const piv: Vec3 = this.pivotSpec ?? cacheEntry.center;
-							cachedWorldFillPts = this.transformBatch(localTris, piv);
+					let cachedWorldFillPts: Vec3[] | null = null;
+					if (fullUnwarpedFill) {
+						if (cursorFrac < 1e-5 || kStep >= lastForm) {
+							const stepSamples = this.#resolveTierSamples(kStep > 0 ? kStep - 1 : 0);
+							const cacheEntry = this.#ensureFormEntry(kStep, stepSamples);
+							const localTris = this.#ensureEntryTris(cacheEntry);
+							if (localTris.length >= 3) {
+								const piv: Vec3 = this.pivotSpec ?? cacheEntry.center;
+								cachedWorldFillPts = this.transformBatch(localTris, piv);
+							} else {
+								cachedWorldFillPts = [];
+							}
 						} else {
-							cachedWorldFillPts = [];
-						}
-					} else {
-						const rigid = this.#resolveRigidGlide(kStep, cursorFrac);
-						if (rigid) {
-							const localTris = this.#ensureEntryTris(rigid.activeEntry);
-							const movedTris = transformRigidPoints(
-								localTris,
-								rigid.activeEntry.center,
-								rigid.glideCenter,
-								rigid.activeScale
-							);
-							cachedWorldFillPts =
-								movedTris.length >= 3
-									? this.transformBatch(movedTris, this.pivotSpec ?? rigid.glideCenter)
-									: [];
-						}
-					}
-				}
-
-				let pieces: Vec3[][] = [];
-				let pieceClosedFlags: boolean[] = [];
-				let segCount = 0;
-				if (wantsStroke || (wantsFill && !cachedWorldFillPts)) {
-					const fullWithClosed = this.piecesWithClosedAtCursor(this.morphCursor);
-					const aSlice = clamp(this.drawStart, 0, 1);
-					const bSlice = clamp(this.drawEnd, 0, 1);
-					const isFullSpan = aSlice <= 1e-4 && bSlice >= 0.9999;
-					const rawVisible: Vec3[][] = [];
-					if (bSlice - aSlice > 1e-4) {
-						for (const item of fullWithClosed) {
-							const pts = isFullSpan ? item.points : slicePolylineByArc(item.points, aSlice, bSlice);
-							if (pts.length >= 2) {
-								rawVisible.push(pts);
-								pieceClosedFlags.push(isFullSpan && item.closed);
+							const rigid = this.#resolveRigidGlide(kStep, cursorFrac);
+							if (rigid) {
+								const localTris = this.#ensureEntryTris(rigid.activeEntry);
+								const movedTris = transformRigidPoints(
+									localTris,
+									rigid.activeEntry.center,
+									rigid.glideCenter,
+									rigid.activeScale
+								);
+								cachedWorldFillPts =
+									movedTris.length >= 3
+										? this.transformBatch(movedTris, this.pivotSpec ?? rigid.glideCenter)
+										: [];
 							}
 						}
 					}
-					pieces = isOverlay
-						? rawVisible.map((pts) => pts.map((pt) => this.projectOverlayPoint(pt, ctx.camera)))
-						: rawVisible;
-					for (const pts of pieces) {
-						segCount += Math.max(0, pts.length - 1);
-					}
-				}
 
-				const rgb = this.resolveColor(ctx.resolveRole);
-				const clipPlanes = ctx.resolveClipPlanes(this);
-
-				// 1. Lazily allocate `Line2` ONLY when `wantsStroke` is active (2x capacity growth)
-				if (wantsStroke && segCount >= 1) {
-					const neededSegs = Math.max(256, segCount);
-					if (!line || !segArray || !instBuf || lineMaxSegs < neededSegs) {
-						const nextLineCap = 1 << Math.ceil(Math.log2(Math.max(256, lineMaxSegs * 2, neededSegs)));
-						disposeLine();
-						lineMaxSegs = nextLineCap;
-						const geom = new LineGeometry();
-						segArray = new Float32Array(lineMaxSegs * 6);
-						instBuf = new THREE.InstancedInterleavedBuffer(segArray, 6, 1);
-						instBuf.setUsage(THREE.DynamicDrawUsage);
-						geom.setAttribute('instanceStart', new THREE.InterleavedBufferAttribute(instBuf, 3, 0));
-						geom.setAttribute('instanceEnd', new THREE.InterleavedBufferAttribute(instBuf, 3, 3));
-
-						distArray = new Float32Array(lineMaxSegs * 2);
-						distBuf = new THREE.InstancedInterleavedBuffer(distArray, 2, 1);
-						distBuf.setUsage(THREE.DynamicDrawUsage);
-						geom.setAttribute(
-							'instanceDistanceStart',
-							new THREE.InterleavedBufferAttribute(distBuf, 1, 0)
-						);
-						geom.setAttribute(
-							'instanceDistanceEnd',
-							new THREE.InterleavedBufferAttribute(distBuf, 1, 1)
-						);
-						geom.instanceCount = 0;
-
-						const mat = new LineMaterial({ transparent: true, depthWrite: false, dashed: false });
-						line = new Line2(geom, mat);
-						line.frustumCulled = false;
-						world.add(line);
-					}
-
-					line.visible = true;
-					line.renderOrder = sfOrderBase !== null ? sfOrderBase + 1 : 10 + this.zIndex;
-					let cursor = 0;
-					for (const pts of pieces) {
-						for (let i = 0; i < pts.length - 1; i++) {
-							const p0 = pts[i];
-							const p1 = pts[i + 1];
-							const o = cursor * 6;
-							segArray[o] = p0[0];
-							segArray[o + 1] = p0[1];
-							segArray[o + 2] = p0[2];
-							segArray[o + 3] = p1[0];
-							segArray[o + 4] = p1[1];
-							segArray[o + 5] = p1[2];
-							cursor++;
+					let pieces: Vec3[][] = [];
+					let pieceClosedFlags: boolean[] = [];
+					let segCount = 0;
+					if (wantsStroke || (wantsFill && !cachedWorldFillPts)) {
+						const fullWithClosed = this.piecesWithClosedAtCursor(this.morphCursor);
+						const aSlice = clamp(this.drawStart, 0, 1);
+						const bSlice = clamp(this.drawEnd, 0, 1);
+						const isFullSpan = aSlice <= 1e-4 && bSlice >= 0.9999;
+						const rawVisible: Vec3[][] = [];
+						if (bSlice - aSlice > 1e-4) {
+							for (const item of fullWithClosed) {
+								const pts = isFullSpan
+									? item.points
+									: slicePolylineByArc(item.points, aSlice, bSlice);
+								if (pts.length >= 2) {
+									rawVisible.push(pts);
+									pieceClosedFlags.push(isFullSpan && item.closed);
+								}
+							}
+						}
+						pieces = isOverlay
+							? rawVisible.map((pts) => pts.map((pt) => this.projectOverlayPoint(pt, ctx.camera)))
+							: rawVisible;
+						for (const pts of pieces) {
+							segCount += Math.max(0, pts.length - 1);
 						}
 					}
-					instBuf.needsUpdate = true;
-					line.geometry.instanceCount = segCount;
 
-					line.material.color.setRGB(...rgb, THREE.SRGBColorSpace);
-					line.material.linewidth = sw;
-					line.material.opacity = opacity;
-					line.material.depthTest = !isOverlay;
-					line.material.dashed = this.isDashed;
-					line.material.dashSize = 0.18;
-					line.material.gapSize = 0.14;
-					line.material.resolution.set(ctx.width, ctx.height);
-					line.material.clippingPlanes = clipPlanes;
+					const rgb = this.resolveColor(ctx.resolveRole);
+					const clipPlanes = ctx.resolveClipPlanes(this);
 
-					if (this.isDashed && distArray && distBuf) {
-						let distCursor = 0;
+					// 1. Lazily allocate `Line2` ONLY when `wantsStroke` is active (2x capacity growth)
+					if (wantsStroke && segCount >= 1) {
+						const neededSegs = Math.max(256, segCount);
+						if (!line || !segArray || !instBuf || lineMaxSegs < neededSegs) {
+							const nextLineCap =
+								1 << Math.ceil(Math.log2(Math.max(256, lineMaxSegs * 2, neededSegs)));
+							disposeLine();
+							lineMaxSegs = nextLineCap;
+							const geom = new LineGeometry();
+							segArray = new Float32Array(lineMaxSegs * 6);
+							instBuf = new THREE.InstancedInterleavedBuffer(segArray, 6, 1);
+							instBuf.setUsage(THREE.DynamicDrawUsage);
+							geom.setAttribute(
+								'instanceStart',
+								new THREE.InterleavedBufferAttribute(instBuf, 3, 0)
+							);
+							geom.setAttribute('instanceEnd', new THREE.InterleavedBufferAttribute(instBuf, 3, 3));
+
+							distArray = new Float32Array(lineMaxSegs * 2);
+							distBuf = new THREE.InstancedInterleavedBuffer(distArray, 2, 1);
+							distBuf.setUsage(THREE.DynamicDrawUsage);
+							geom.setAttribute(
+								'instanceDistanceStart',
+								new THREE.InterleavedBufferAttribute(distBuf, 1, 0)
+							);
+							geom.setAttribute(
+								'instanceDistanceEnd',
+								new THREE.InterleavedBufferAttribute(distBuf, 1, 1)
+							);
+							geom.instanceCount = 0;
+
+							const mat = new LineMaterial({ transparent: true, depthWrite: false, dashed: false });
+							line = new Line2(geom, mat);
+							line.frustumCulled = false;
+							world.add(line);
+						}
+
+						line.visible = true;
+						line.renderOrder = sfOrderBase !== null ? sfOrderBase + 1 : 10 + this.zIndex;
+						let cursor = 0;
 						for (const pts of pieces) {
-							let acc = 0;
 							for (let i = 0; i < pts.length - 1; i++) {
 								const p0 = pts[i];
 								const p1 = pts[i + 1];
-								const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
-								distArray[distCursor * 2] = acc;
-								acc += len;
-								distArray[distCursor * 2 + 1] = acc;
-								distCursor++;
+								const o = cursor * 6;
+								segArray[o] = p0[0];
+								segArray[o + 1] = p0[1];
+								segArray[o + 2] = p0[2];
+								segArray[o + 3] = p1[0];
+								segArray[o + 4] = p1[1];
+								segArray[o + 5] = p1[2];
+								cursor++;
 							}
 						}
-						distBuf.needsUpdate = true;
-					}
-				} else if (line) {
-					line.visible = false;
-					line.geometry.instanceCount = 0;
-				}
+						instBuf.needsUpdate = true;
+						line.geometry.instanceCount = segCount;
 
-				// 2. Lazily allocate `fill` ONLY when `wantsFill` is active (2x capacity growth)
-				if (wantsFill) {
-					const closedFillPieces = cachedWorldFillPts
-						? null
-						: pieces.filter((_, idx) => pieceClosedFlags[idx]);
-					const uncachedTris = cachedWorldFillPts ? null : triangulateCurvePieces(closedFillPieces!);
-					const actualTris = cachedWorldFillPts
-						? Math.floor(cachedWorldFillPts.length / 3)
-						: uncachedTris!.length;
-					const neededTris = Math.max(128, actualTris);
-					if (!fill || !fillArray || !fillAttr || fillMaxTris < neededTris) {
-						const nextFillCap = 1 << Math.ceil(Math.log2(Math.max(128, fillMaxTris * 2, neededTris)));
-						disposeFill();
-						fillMaxTris = nextFillCap;
-						const fillGeom = new THREE.BufferGeometry();
-						fillArray = new Float32Array(fillMaxTris * 9);
-						fillAttr = new THREE.BufferAttribute(fillArray, 3);
-						fillAttr.setUsage(THREE.DynamicDrawUsage);
-						fillGeom.setAttribute('position', fillAttr);
-						fillGeom.setDrawRange(0, 0);
+						line.material.color.setRGB(...rgb, THREE.SRGBColorSpace);
+						line.material.linewidth = sw;
+						line.material.opacity = opacity;
+						line.material.depthTest = !isOverlay;
+						line.material.dashed = this.isDashed;
+						line.material.dashSize = 0.18;
+						line.material.gapSize = 0.14;
+						line.material.resolution.set(ctx.width, ctx.height);
+						line.material.clippingPlanes = clipPlanes;
 
-						fill = new THREE.Mesh(
-							fillGeom,
-							new THREE.MeshBasicMaterial({
-								side: THREE.DoubleSide,
-								transparent: true,
-								depthWrite: false
-							})
-						);
-						fill.frustumCulled = false;
-						world.add(fill);
-					}
-
-					let triCursor = 0;
-					if (cachedWorldFillPts) {
-						const alignedLen = Math.floor(cachedWorldFillPts.length / 3) * 3;
-						const slice =
-							alignedLen === cachedWorldFillPts.length
-								? cachedWorldFillPts
-								: cachedWorldFillPts.slice(0, alignedLen);
-						const written = this.writeOverlayVerts(slice, ctx.camera, fillArray);
-						triCursor = Math.floor(written / 3);
-					} else {
-						for (const [p0, p1, p2] of uncachedTris!) {
-							if ((triCursor + 1) * 9 > fillArray.length) break;
-							const o = triCursor * 9;
-							fillArray[o] = p0[0];
-							fillArray[o + 1] = p0[1];
-							fillArray[o + 2] = p0[2];
-							fillArray[o + 3] = p1[0];
-							fillArray[o + 4] = p1[1];
-							fillArray[o + 5] = p1[2];
-							fillArray[o + 6] = p2[0];
-							fillArray[o + 7] = p2[1];
-							fillArray[o + 8] = p2[2];
-							triCursor++;
+						if (this.isDashed && distArray && distBuf) {
+							let distCursor = 0;
+							for (const pts of pieces) {
+								let acc = 0;
+								for (let i = 0; i < pts.length - 1; i++) {
+									const p0 = pts[i];
+									const p1 = pts[i + 1];
+									const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+									distArray[distCursor * 2] = acc;
+									acc += len;
+									distArray[distCursor * 2 + 1] = acc;
+									distCursor++;
+								}
+							}
+							distBuf.needsUpdate = true;
 						}
+					} else if (line) {
+						line.visible = false;
+						line.geometry.instanceCount = 0;
 					}
-					fill.visible = triCursor > 0;
-					fill.renderOrder = sfOrderBase !== null ? sfOrderBase : 5 + this.zIndex;
-					fillAttr.needsUpdate = true;
-					fill.geometry.setDrawRange(0, triCursor * 3);
-					const fmat = fill.material as THREE.MeshBasicMaterial;
-					fmat.color.setRGB(...rgb, THREE.SRGBColorSpace);
-					fmat.opacity = opacity * this.fillOpacity;
-					fmat.depthTest = !isOverlay;
-					fmat.clippingPlanes = clipPlanes;
-				} else if (fill) {
-					fill.visible = false;
-				}
 
-				// 3. Lazily allocate `flash` sphere ONLY when `flash()` is actively playing
-				if (wantsFlash) {
-					if (!flash) {
-						flash = new THREE.Mesh(
-							new THREE.SphereGeometry(0.042, 16, 16),
-							new THREE.MeshBasicMaterial({ transparent: true })
-						);
-						world.add(flash);
+					// 2. Lazily allocate `fill` ONLY when `wantsFill` is active (2x capacity growth)
+					if (wantsFill) {
+						const closedFillPieces = cachedWorldFillPts
+							? null
+							: pieces.filter((_, idx) => pieceClosedFlags[idx]);
+						const uncachedTris = cachedWorldFillPts
+							? null
+							: triangulateCurvePieces(closedFillPieces!);
+						const actualTris = cachedWorldFillPts
+							? Math.floor(cachedWorldFillPts.length / 3)
+							: uncachedTris!.length;
+						const neededTris = Math.max(128, actualTris);
+						if (!fill || !fillArray || !fillAttr || fillMaxTris < neededTris) {
+							const nextFillCap =
+								1 << Math.ceil(Math.log2(Math.max(128, fillMaxTris * 2, neededTris)));
+							disposeFill();
+							fillMaxTris = nextFillCap;
+							const fillGeom = new THREE.BufferGeometry();
+							fillArray = new Float32Array(fillMaxTris * 9);
+							fillAttr = new THREE.BufferAttribute(fillArray, 3);
+							fillAttr.setUsage(THREE.DynamicDrawUsage);
+							fillGeom.setAttribute('position', fillAttr);
+							fillGeom.setDrawRange(0, 0);
+
+							fill = new THREE.Mesh(
+								fillGeom,
+								new THREE.MeshBasicMaterial({
+									side: THREE.DoubleSide,
+									transparent: true,
+									depthWrite: false
+								})
+							);
+							fill.frustumCulled = false;
+							world.add(fill);
+						}
+
+						let triCursor = 0;
+						if (cachedWorldFillPts) {
+							const alignedLen = Math.floor(cachedWorldFillPts.length / 3) * 3;
+							const slice =
+								alignedLen === cachedWorldFillPts.length
+									? cachedWorldFillPts
+									: cachedWorldFillPts.slice(0, alignedLen);
+							const written = this.writeOverlayVerts(slice, ctx.camera, fillArray);
+							triCursor = Math.floor(written / 3);
+						} else {
+							for (const [p0, p1, p2] of uncachedTris!) {
+								if ((triCursor + 1) * 9 > fillArray.length) break;
+								const o = triCursor * 9;
+								fillArray[o] = p0[0];
+								fillArray[o + 1] = p0[1];
+								fillArray[o + 2] = p0[2];
+								fillArray[o + 3] = p1[0];
+								fillArray[o + 4] = p1[1];
+								fillArray[o + 5] = p1[2];
+								fillArray[o + 6] = p2[0];
+								fillArray[o + 7] = p2[1];
+								fillArray[o + 8] = p2[2];
+								triCursor++;
+							}
+						}
+						fill.visible = triCursor > 0;
+						fill.renderOrder = sfOrderBase !== null ? sfOrderBase : 5 + this.zIndex;
+						fillAttr.needsUpdate = true;
+						fill.geometry.setDrawRange(0, triCursor * 3);
+						const fmat = fill.material as THREE.MeshBasicMaterial;
+						fmat.color.setRGB(...rgb, THREE.SRGBColorSpace);
+						fmat.opacity = opacity * this.fillOpacity;
+						fmat.depthTest = !isOverlay;
+						fmat.clippingPlanes = clipPlanes;
+					} else if (fill) {
+						fill.visible = false;
 					}
-					flash.visible = true;
-					flash.renderOrder = sfOrderBase !== null ? sfOrderBase + 2 : 30;
-					const fp = this.projectOverlayPoint(this.pointAt(this.flashProgress), ctx.camera);
-					flash.position.set(fp[0], fp[1], fp[2]);
-					const flashMat = flash.material as THREE.MeshBasicMaterial;
-					const accentRgb = ctx.resolveRole('accent');
-					flashMat.color.setRGB(...accentRgb, THREE.SRGBColorSpace);
-					flashMat.opacity = opacity * Math.sin(this.flashProgress * Math.PI);
-					flashMat.depthTest = !isOverlay;
-				} else if (flash) {
-					flash.visible = false;
-				}
+
+					// 3. Lazily allocate `flash` sphere ONLY when `flash()` is actively playing
+					if (wantsFlash) {
+						if (!flash) {
+							flash = new THREE.Mesh(
+								new THREE.SphereGeometry(0.042, 16, 16),
+								new THREE.MeshBasicMaterial({ transparent: true })
+							);
+							world.add(flash);
+						}
+						flash.visible = true;
+						flash.renderOrder = sfOrderBase !== null ? sfOrderBase + 2 : 30;
+						const fp = this.projectOverlayPoint(this.pointAt(this.flashProgress), ctx.camera);
+						flash.position.set(fp[0], fp[1], fp[2]);
+						const flashMat = flash.material as THREE.MeshBasicMaterial;
+						const accentRgb = ctx.resolveRole('accent');
+						flashMat.color.setRGB(...accentRgb, THREE.SRGBColorSpace);
+						flashMat.opacity = opacity * Math.sin(this.flashProgress * Math.PI);
+						flashMat.depthTest = !isOverlay;
+					} else if (flash) {
+						flash.visible = false;
+					}
 				}),
 			dispose: disposeCurrent
 		};

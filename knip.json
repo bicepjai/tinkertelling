@@ -1,0 +1,14 @@
+{
+	"$schema": "https://unpkg.com/knip@6/schema.json",
+	"entry": [
+		"src/lib/index.ts",
+		"src/lib/engine/index.ts",
+		"src/lib/story/index.ts",
+		"src/lib/ui/index.ts",
+		"src/lib/vite-formula-plugin.ts",
+		"tests/runes-probe.svelte.ts"
+	],
+	"project": ["src/**/*.{ts,svelte}", "tests/**/*.{ts,mjs}"],
+	"ignoreUnresolved": ["./__real-deck.svelte.ts", "./__real-stage.svelte.ts"],
+	"ignoreDependencies": ["@fontsource/ibm-plex-mono", "@fontsource/ibm-plex-sans"]
+}

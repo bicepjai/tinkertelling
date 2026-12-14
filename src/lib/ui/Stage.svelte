@@ -8,12 +8,12 @@
 	import { untrack, type Snippet } from 'svelte';
 	import type { Palette, Scene } from '$lib/engine';
 	import {
-		collectVisibleMathML,
 		getDeckContext,
 		hasDeckContext,
 		setDeckContext,
 		type MathMLCacheState
 	} from './deck-context.ts';
+	import { resolveStageVisibleMathML } from './deck-sync.svelte.ts';
 	import {
 		DEFAULT_ENDPOINTS,
 		customRoleCssVars,
@@ -62,20 +62,11 @@
 		scene.shapes.flatMap((s) => s.family()).filter((n) => typeof n.accessibleLabel === 'function')
 	);
 
+	const idleQuarterTick = $derived(Math.floor(scene.beatIdleSec * 4));
 	let mathCache: MathMLCacheState | undefined;
 	const visibleMathML = $derived.by((): { id: number; mml: string }[] => {
-		void scene;
-		if (insideDeck && deckCtx.getMathSyncTick) {
-			void deckCtx.getMathSyncTick();
-			void deckCtx.getPhaseState?.()?.beatIndex;
-			if (scene.hasIdleHandlers) {
-				void Math.floor(scene.beatIdleSec * 4);
-			}
-		} else {
-			void scene.currentTimeMs;
-			void Math.floor(scene.beatIdleSec * 4);
-		}
-		mathCache = untrack(() => collectVisibleMathML(mathNodes, mathCache));
+		void idleQuarterTick;
+		mathCache = resolveStageVisibleMathML(scene, mathNodes, insideDeck, deckCtx, mathCache);
 		return mathCache.items;
 	});
 
@@ -163,7 +154,10 @@
 
 	$effect(() => {
 		if (insideDeck || !idle || !scene.hasIdleHandlers) return;
-		if (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches) {
+		if (
+			typeof matchMedia !== 'undefined' &&
+			matchMedia('(prefers-reduced-motion: reduce)').matches
+		) {
 			return;
 		}
 		let raf = 0;
@@ -254,7 +248,7 @@
 		bottom: 4.8rem;
 		transform: translateX(-50%);
 		z-index: 6;
-		max-width: min(34rem, calc(100vw - 2rem));
+		max-width: min(34rem, calc(var(--pane-width, 100vw) - 1.5rem));
 		padding: 0.36rem 0.78rem;
 		border-radius: 999px;
 		background: color-mix(in srgb, var(--bg) 88%, transparent);

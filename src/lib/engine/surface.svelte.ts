@@ -189,10 +189,6 @@ export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 		if (inPass) return inPass;
 		const grid = this.forms[k]();
 		const existing = this.#formCaches[k];
-		if (existing && existing.rawRef === grid) {
-			this.#passEntries?.set(k, existing);
-			return existing;
-		}
 		const { center, span, pts } = this.#gridCenterAndSpan(grid);
 		const hash = this.#hashSampledPts(pts);
 		if (
@@ -227,7 +223,14 @@ export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 		) {
 			return this.#congCache.congruent;
 		}
-		const congruent = arePointCloudsCongruent(eA.pts, eA.center, eA.span, eB.pts, eB.center, eB.span);
+		const congruent = arePointCloudsCongruent(
+			eA.pts,
+			eA.center,
+			eA.span,
+			eB.pts,
+			eB.center,
+			eB.span
+		);
 		this.#congCache = { step: k, hashA: eA.hash, hashB: eB.hash, congruent };
 		return congruent;
 	}
@@ -278,7 +281,9 @@ export class Surface extends Shape implements MorphableShape<Vec3[][]> {
 			}
 			const tierOverride = meta.samplesByTier?.[this.effectiveRenderTier];
 			const rows =
-				tierOverride !== undefined ? Math.max(2, Math.round(tierOverride)) : Math.max(gA.length, gB.length);
+				tierOverride !== undefined
+					? Math.max(2, Math.round(tierOverride))
+					: Math.max(gA.length, gB.length);
 			const cols =
 				tierOverride !== undefined
 					? Math.max(2, Math.round(tierOverride))
@@ -763,7 +768,12 @@ export function unfoldFacePoints(
 		);
 		const rootUnfolded =
 			tree.rootTiltAngle > 1e-5
-				? rotatePoint3D(tree.rootCenter, tree.rootTiltAxis, tiltFactor * tree.rootTiltAngle, tree.rootCenter)
+				? rotatePoint3D(
+						tree.rootCenter,
+						tree.rootTiltAxis,
+						tiltFactor * tree.rootTiltAngle,
+						tree.rootCenter
+					)
 				: tree.rootCenter;
 		const radial = subVec(center, rootUnfolded);
 		const radialLen = lenVec(radial);
@@ -891,7 +901,9 @@ export class Solid extends Shape {
 			unfoldedLocal.push(...unfoldFacePoints(m, fIdx, foldAmt, explodeAmt).points);
 		}
 		const worldPts = this.transformBatch(unfoldedLocal);
-		return worldPts.length > 0 ? boundsFromPoints(worldPts) : boundsFromPoints([this.worldPosition]);
+		return worldPts.length > 0
+			? boundsFromPoints(worldPts)
+			: boundsFromPoints([this.worldPosition]);
 	}
 
 	override createWebGL(world: THREE.Scene): WebGLSyncHandle {

@@ -97,9 +97,13 @@
 2. **`Param` (`param.svelte.ts`)**
    - Stage state is a pure function of `(timeMs, params, renderTier)`.
    - `scene.applyBeatParams(beatIndex, weight)` blends or resets beat-scoped overrides cleanly across shared continuous and discrete `Param`s.
-3. **`Shape`, `Group` & `Actor` — Single Live-Center Pivot Law (`shape.svelte.ts`, `actor.svelte.ts`)**
+3. **`Shape`, `Group` & `Actor` — Pivot Law (`shape.svelte.ts`, `actor.svelte.ts`)**
    - Separates lifecycle `presence` (`0..1`) from material `opacity` (`0..1`), composing parent transforms, `worldScale`, `warp` (with damped Newton-Raphson `invertWarp3D` for placement), and `activeClipPlanes` at read time.
-   - **Unified Pivot Rule:** Unless an explicit `pivot` (`shape.setPivot(pt)`) or step-scoped `{ about }` (`rotate(shape, angle, { about })`) is supplied, **both `scale` (`scaleTo`, `growFrom`, `pulse`, `animate.set`) and `rotate` (`rotate`, `wiggle`) always pivot around the live geometric center** of the shape or `Group` — across any ordering of `morph`, `scaleTo`, and `rotate` (before, during, or after a morph) — while keeping `this.scale` a plain scalar `SignalCell` (supporting `scaleTo(0)` round-trips) and keeping stationary `Group` siblings non-sliding when another sibling moves.
+   - **Pivot & Rest-Scale Rule (Single Shapes vs. `Group`s):** Every `Shape` / `Group` latches its build-time resting scale `s0` (`1` unless pre-scaled via `scaleBy` / `fitTo` / `{ scale: s0 }`, falling back to `1` when initialized collapsed at `{ scale: 0 }`). `growFrom(shape)` starting from `scale ≈ 0` grows back to `s0` (not a hardcoded `1`). Unless an explicit `pivot` (`shape.setPivot(pt)`) or step-scoped `{ about }` (`rotate(shape, angle, { about })`) is supplied:
+     - **Single `Shape` (`Curve`, `Surface`, `Point`, `Solid`):** Both `scale` and `rotate` track the shape's **live geometric center** across any ordering of `morph`, `scaleTo`, and `rotate` (before, during, or after a morph).
+     - **`Group` / `Actor`:** Both `scale` and `rotate` capture one constant `Vec3` pivot when the `Group` leaves its rest state (`scale != s0` or net timeline `rotSteps != I`) and hold that exact `Vec3` until the `Group` returns to `s0` / its starting orientation (including `scaleTo(0) → growFrom(group)`), where `(s0 − s1) + (s1 − s0) = 0` cancels the excursion to `0` with zero residual drift and releases the pivot. Note that on a pre-scaled `g.scale = s0 != 1` group, `scaleTo(1)` is a `1 / s0` zoom around the children's live visible center rather than the `s0` rest pose. Per-frame cost is strictly `O(1)` per child (`O(N)` total across large 77-glyph `Formula`s), and stationary siblings never slide when another sibling moves or morphs inside a scaled or rotated `Group`.
+       - Self-closing return-wave verbs (`pulse`, `wiggle`, `indicate`) on a `Group` oscillate around the step-start center (`returnToStart = true`) without capturing or modifying active excursion pivots.
+       - An explicit orbital `rotate(group, angle, { about })` swings the `Group` around `{ about }` and clears any prior default rotation excursion, so a subsequent default `rotate(group, -angle)` pivots in place around the `Group`'s new post-orbital center (staying at the orbited position rather than swinging back around `{ about }`).
    - `Actor` extends `Group` with named `parts`, articulated `joint(name, localPivot, ...children)` hinges, `defineAnchor` / `anchor(name)`, and `Actor.fromSVG(name, svgParts)` for custom characters, animals, computers, instruments, and composite story rigs.
    - Colors use semantic `ColorRole`s (`'ink' | 'paper' | 'muted' | 'accent' | 'secondary' | 'tertiary' | 'positive' | 'danger'` plus custom `ROLE_PRESETS` / `Scene.roles`) — zero CSS/hex literals in `engine/`.
 4. **Morphable Geometry & Math Typesetting (`curve.svelte.ts`, `surface.svelte.ts`, `shapes.svelte.ts`, `formula.svelte.ts`)**
@@ -115,17 +119,19 @@
 ## 4. Review & Communication Discipline
 
 1. **Block Diagrams Over Essays:** Always explain architecture, data flow, and coordinate/design trade-offs with concise ASCII block diagrams and tables — never walls of prose.
-2. **Design-First Assessment:** Never apply review bullets blindly at face value. Evaluate every item against the 3-layer architecture (`$lib/engine` · `$lib/story` · `$lib/ui`), deterministic `seek(ms)` invariants, and explicit product decisions (such as `RenderTier` living inside `$lib/engine` for default fallbacks + artist overrides).
-3. **Protect Layer Purity:** Reject or relocate any suggestion that leaks Web UI concerns (fonts, CSS, `920px` breakpoints, `isMobile` layout branches, card corners, slider layout) into `$lib/engine` or `$lib/story`.
-4. **Call-Site Audit on Semantic Changes:** Whenever an engine primitive's transform/coordinate behavior is adjusted, audit every call-site across `src/` and lock the expected stage coordinates down in `tests/verify-engine.mjs`.
+2. **Design-First Assessment & Zero Churn:** Never apply review bullets blindly at face value, and never churn working code once all gates pass and `DESIGN.md` defines a coherent contract. Pick the single most robust, consistent design choice, lock it in `DESIGN.md` + tests once, and **reject** nitpicks, file-shuffling refactors, and speculative edge-case rewrites directly without bouncing `"Apply?"` back to the user.
+3. **World-Space `(center, span)` Proof on Every Transform Claim:** Before accepting any transform/pivot/morph review probe as a bug, compute the actual rendered stage `(center, width/height)` at each step (never trust raw local-coordinate assertions or mistake `scale = 1` for the rest pose of a pre-scaled `scale = s0` group).
+4. **Protect Layer Purity:** Reject or relocate any suggestion that leaks Web UI concerns (fonts, CSS, `920px` breakpoints, `isMobile` layout branches, card corners, slider layout) into `$lib/engine` or `$lib/story`.
+5. **Call-Site Audit on Semantic Changes:** Whenever an engine primitive's transform/coordinate behavior is genuinely changed, audit every call-site across `src/` and lock the expected stage coordinates down in `tests/verify-engine.mjs`.
 
 ---
 
 ## 5. Verification Commands (`npm test` enforces all 3 layer boundaries)
 
 ```sh
-npm test         # 3-layer boundary check, font isolation in $lib/ui, Actor + multi-checkpoint seek determinism sweep
-npm run check    # SvelteKit + TypeScript strict check
-npm run build    # Production static build
-npm run dev      # Local dev server on http://localhost:5200
+npm run format:check # Prettier code-style verification
+npm run check        # SvelteKit + TypeScript strict check + Knip dead-code check
+npm test             # 3-layer boundary check, font isolation in $lib/ui, Actor + multi-checkpoint seek determinism sweep
+npm run build        # Production static build
+npm run dev          # Local dev server on http://localhost:5200
 ```

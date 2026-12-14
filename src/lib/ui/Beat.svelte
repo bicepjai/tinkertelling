@@ -99,7 +99,8 @@
 	const storyPopoverOpen = $derived(ctx.getStoryPopoverOpen?.() ?? false);
 
 	const isCurrentBeat = $derived(
-		beat !== undefined && (phaseState ? phaseState.beatIndex === beat.index : scene.activeBeatId === id)
+		beat !== undefined &&
+			(phaseState ? phaseState.beatIndex === beat.index : scene.activeBeatId === id)
 	);
 	const isPopover = $derived(
 		isCurrentBeat &&
@@ -388,7 +389,7 @@
 	}
 
 	.beat-slot.is-mobile .card {
-		width: calc(var(--pane-width, 100vw) - 1.5rem);
+		width: min(28rem, calc(var(--pane-width, 100vw) - 1.5rem));
 		padding: 1.1rem 1.15rem;
 		max-height: calc(100dvh - 8rem);
 	}
@@ -413,7 +414,7 @@
 		}
 
 		:global(.deck[data-mode='auto']) .beat-slot:not(.is-popover) .card {
-			width: calc(var(--pane-width, 100vw) - 1.5rem);
+			width: min(28rem, calc(var(--pane-width, 100vw) - 1.5rem));
 			padding: 1.1rem 1.15rem;
 			max-height: calc(100dvh - 8rem);
 		}

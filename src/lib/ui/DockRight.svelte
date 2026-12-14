@@ -43,9 +43,13 @@
 	const hookPrompt = $derived(prompt);
 	const hasDirty = $derived(controls.some((c) => c.param.hasRawOverride));
 	const wideLayout = $derived(!isMobile && (place === 'bottom' || place === 'top'));
-	const centeredHoriz = $derived(!isMobile && (place === 'bottom' || place === 'top' || place === 'center'));
+	const centeredHoriz = $derived(
+		!isMobile && (place === 'bottom' || place === 'top' || place === 'center')
+	);
 	const centeredVert = $derived(
-		isMobile ? mobilePlace === 'center' : place === 'left' || place === 'right' || place === 'center'
+		isMobile
+			? mobilePlace === 'center'
+			: place === 'left' || place === 'right' || place === 'center'
 	);
 	const singleCompact = $derived(
 		wideLayout &&
@@ -103,7 +107,7 @@
 	.tinker-card {
 		position: fixed;
 		z-index: 22;
-		width: min(23.5rem, calc(var(--pane-width, 100vw) - 2rem));
+		width: min(23.5rem, 46vw, calc(var(--pane-width, 100vw) - 2rem));
 		border-radius: 14px;
 		background: color-mix(in srgb, var(--bg) 98%, transparent);
 		border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
@@ -176,6 +180,8 @@
 		top: auto;
 		bottom: 4.1rem;
 		width: auto;
+		max-width: 28rem;
+		margin-inline: auto;
 	}
 
 	.tinker-card.is-mobile.mobile-top {

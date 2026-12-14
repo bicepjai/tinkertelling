@@ -72,8 +72,7 @@ export function toReturnWave(rateFunc?: RateFunc | EasingParam): RateFunc {
 			return fn;
 		}
 		// Normalize any `1 -> 0` decreasing function into `0 -> 1` before mirroring
-		const rising =
-			Math.abs(fn(0)) > 0.5 && Math.abs(fn(1)) < 1e-4 ? (u: number) => 1 - fn(u) : fn;
+		const rising = Math.abs(fn(0)) > 0.5 && Math.abs(fn(1)) < 1e-4 ? (u: number) => 1 - fn(u) : fn;
 		return (t: number) => {
 			if (t <= 0 || t >= 1) return 0;
 			return t < 0.5 ? rising(2 * t) : rising(2 * (1 - t));

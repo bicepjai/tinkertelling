@@ -253,24 +253,18 @@ export type DeckContextValue = {
 	getMathSyncTick?: () => number;
 };
 
-/** Authoritative Web UI layout constants matching `--shell-pad` & `--rail-width` in `app.css`. */
+/** Authoritative Web UI layout constants matching `--shell-pad` in `app.css`. */
 export const SHELL_LAYOUT = {
 	minPadPx: 14,
 	maxPadPx: 24,
-	minRailPx: 264,
-	maxRailPx: 352,
-	railVw: 0.23,
 	navTopPx: 64,
-	mobileBreakPx: 920
+	mobileBreakPx: 920,
+	mobilePanePx: 412
 } as const;
 
-export function shellPadForWidth(width: number): number {
-	return Math.round(Math.max(SHELL_LAYOUT.minPadPx, Math.min(SHELL_LAYOUT.maxPadPx, width * 0.015)));
-}
-
-export function railWidthForWidth(width: number): number {
+function shellPadForWidth(width: number): number {
 	return Math.round(
-		Math.max(SHELL_LAYOUT.minRailPx, Math.min(SHELL_LAYOUT.maxRailPx, width * SHELL_LAYOUT.railVw))
+		Math.max(SHELL_LAYOUT.minPadPx, Math.min(SHELL_LAYOUT.maxPadPx, width * 0.015))
 	);
 }
 
@@ -286,61 +280,6 @@ export function hasDeckContext(): boolean {
 
 export function getDeckContext(): DeckContextValue {
 	return getContext<DeckContextValue>(DECK_KEY);
-}
-
-export function createDeckScrollSync(initial?: { mathSyncTick?: number }) {
-	let scrollActive = false;
-	let scrollSettledTick = 0;
-	let mathSyncTick = initial?.mathSyncTick ?? 1;
-	return {
-		get scrollActive() {
-			return scrollActive;
-		},
-		get scrollSettledTick() {
-			return scrollSettledTick;
-		},
-		get mathSyncTick() {
-			return mathSyncTick;
-		},
-		onManualScrollDelta(deltaPx: number): boolean {
-			if (Math.abs(deltaPx) > 0.05) {
-				scrollActive = true;
-			}
-			return scrollActive;
-		},
-		onSettle(): { scrollActive: boolean; scrollSettledTick: number; mathSyncTick: number } {
-			scrollActive = false;
-			scrollSettledTick += 1;
-			mathSyncTick += 1;
-			return { scrollActive, scrollSettledTick, mathSyncTick };
-		},
-		onTinker(): number {
-			mathSyncTick += 1;
-			return mathSyncTick;
-		},
-		onProgrammaticStepDone(): number {
-			mathSyncTick += 1;
-			return mathSyncTick;
-		}
-	};
-}
-
-export function shouldRunDeckIdle(state: {
-	idle: boolean;
-	playing: boolean;
-	autoScrollActive: boolean;
-	scrollActive: boolean;
-	hasIdleHandlers: boolean;
-	reducedMotion: boolean;
-}): boolean {
-	return (
-		state.idle &&
-		!state.playing &&
-		!state.autoScrollActive &&
-		!state.scrollActive &&
-		state.hasIdleHandlers &&
-		!state.reducedMotion
-	);
 }
 
 /**

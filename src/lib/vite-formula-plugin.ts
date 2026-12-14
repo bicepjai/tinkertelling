@@ -33,9 +33,6 @@ import {
 	type Point2D
 } from './engine/glyph-path.ts';
 
-export { STAGE_UNITS_PER_EM, parseGlyphPath2D, type CompiledFormulaPart };
-export type CompiledFormulaData = CompiledFormulaPayload;
-
 type LiteAdaptorInstance = ReturnType<typeof liteAdaptor>;
 type LiteNode = Parameters<LiteAdaptorInstance['kind']>[0];
 type LiteElement = Parameters<LiteAdaptorInstance['getAttribute']>[0];
@@ -230,7 +227,7 @@ type ExtractedGlyph = {
 	minX: number;
 };
 
-export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
+export function compileLatexFormula(rawLatex: string): CompiledFormulaPayload {
 	if (/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(rawLatex)) {
 		throw new Error(
 			'Formula contains an ASCII control character (likely an unescaped backslash like "\\f", "\\t", "\\b", "\\r"). Use String.raw`...`.'
@@ -314,9 +311,7 @@ export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 			}
 			const userTokens = rawTokens.filter(
 				(tok: string) =>
-					!tok.startsWith('MJX-') &&
-					!tok.startsWith('mjx-') &&
-					!tok.startsWith('MathJax')
+					!tok.startsWith('MJX-') && !tok.startsWith('mjx-') && !tok.startsWith('MathJax')
 			);
 			if (userTokens.length > 1) {
 				throw new Error(
@@ -338,8 +333,7 @@ export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 		const nextMml = mmlNode ? [...mmlStack, mmlNode] : mmlStack;
 
 		if (tag === 'use') {
-			const href =
-				adaptor.getAttribute(el, 'xlink:href') ?? adaptor.getAttribute(el, 'href') ?? '';
+			const href = adaptor.getAttribute(el, 'xlink:href') ?? adaptor.getAttribute(el, 'href') ?? '';
 			const id = href.startsWith('#') ? href.slice(1) : href;
 			const ux = Number(adaptor.getAttribute(el, 'x') ?? 0);
 			const uy = Number(adaptor.getAttribute(el, 'y') ?? 0);
@@ -562,14 +556,7 @@ export function compileLatexFormula(rawLatex: string): CompiledFormulaData {
 		if (adaptor.kind(topChild) === 'g') {
 			for (const mathChild of adaptor.childNodes(topChild as LiteElement)) {
 				if (adaptor.kind(mathChild)) {
-					extractContoursInNode(
-						mathChild as LiteElement,
-						IDENTITY_MAT,
-						[],
-						null,
-						null,
-						rawGlyphs
-					);
+					extractContoursInNode(mathChild as LiteElement, IDENTITY_MAT, [], null, null, rawGlyphs);
 				}
 			}
 		}
@@ -725,9 +712,15 @@ function scriptRegionsForFile(
 		return regions;
 	} catch (err) {
 		const pos =
-			err && typeof err === 'object' && 'position' in err && Array.isArray((err as { position: unknown }).position)
+			err &&
+			typeof err === 'object' &&
+			'position' in err &&
+			Array.isArray((err as { position: unknown }).position)
 				? Number((err as { position: number[] }).position[0] ?? 0)
-				: err && typeof err === 'object' && 'start' in err && typeof (err as { start?: { character?: number } }).start?.character === 'number'
+				: err &&
+					  typeof err === 'object' &&
+					  'start' in err &&
+					  typeof (err as { start?: { character?: number } }).start?.character === 'number'
 					? (err as { start: { character: number } }).start.character
 					: 0;
 		const msg =
@@ -977,11 +970,7 @@ function pruneStaleDiskCaches(): void {
 		if (!fs.existsSync(dir)) return;
 		const keep = path.basename(CACHE_FILE);
 		for (const entry of fs.readdirSync(dir)) {
-			if (
-				entry !== keep &&
-				entry.startsWith('tk-formula-cache-v') &&
-				entry.endsWith('.json')
-			) {
+			if (entry !== keep && entry.startsWith('tk-formula-cache-v') && entry.endsWith('.json')) {
 				fs.unlinkSync(path.join(dir, entry));
 			}
 		}

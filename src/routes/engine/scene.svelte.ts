@@ -83,7 +83,6 @@ import {
 } from '$lib/engine';
 
 const TUBE_LEN = 6.2;
-export const MAJOR_R = TUBE_LEN / (Math.PI * 2);
 const GRID_N = 36;
 
 const SOLID_NAMES: readonly PlatonicName[] = [
@@ -357,7 +356,6 @@ export function createEngineShowcase() {
 		radius: 4.5,
 		presence: 0
 	});
-	const stageProbeCoords = (): Vec3 => axes.fromStage(riderDot.worldPoint);
 
 	// Scrub-safe `Trail` smoothly trailing behind the moving sweep along the parabola itself
 	let beat4SweepStartSec = 4.5;
@@ -395,9 +393,7 @@ export function createEngineShowcase() {
 		presence: 0,
 		wireframe: () => paperMix.value,
 		clipPlane: () =>
-			sliceOffset.value < 2.65
-				? { normal: [-1, 0, 0], constant: sliceOffset.value }
-				: null
+			sliceOffset.value < 2.65 ? { normal: [-1, 0, 0], constant: sliceOffset.value } : null
 	}).warp((p: Vec3): Vec3 => {
 		const w = warpWeight.value;
 		if (w < 1e-4) return p;
@@ -435,16 +431,13 @@ export function createEngineShowcase() {
 	};
 
 	// Multi-piece boundary curve: 1 loop -> 2 cylinder rims -> 1 torus seam
-	const boundaryRims = new Curve(
-		() => circlePoints(minorRadius.value, [0, 0, 0], 0),
-		{
-			name: 'BoundaryRims',
-			role: 'secondary',
-			strokeWidth: 3.6,
-			closed: true,
-			presence: 0
-		}
-	);
+	const boundaryRims = new Curve(() => circlePoints(minorRadius.value, [0, 0, 0], 0), {
+		name: 'BoundaryRims',
+		role: 'secondary',
+		strokeWidth: 3.6,
+		closed: true,
+		presence: 0
+	});
 
 	// Anchor proxies for outer-silhouette HTML `<Callout>` plates
 	const meridianAnchor = new Point([0, 0, 0], {
@@ -491,24 +484,26 @@ export function createEngineShowcase() {
 	// 20 reactive face-center vertex markers showing each outer face spawning 1 corner of the dual solid
 	const MAX_PLATONIC_FACES = 20;
 	const dualFaceCenters = new Group(
-		...Array.from({ length: MAX_PLATONIC_FACES }, (_, faceIdx) =>
-			new Point([0, 0, 0], {
-				name: `DualFaceCenter_${faceIdx}`,
-				role: 'secondary',
-				radius: 5.0,
-				ring: true,
-				at: () => {
-					const dualVerts = dualPolyhedron(currentPlatonicMesh()).vertices;
-					const localPt = dualVerts[Math.min(faceIdx, dualVerts.length - 1)] ?? [0, 0, 0];
-					return polySolid.transformPoint(localPt);
-				},
-				fade: () =>
-					faceIdx < currentPlatonicMesh().faces.length &&
-					solidFold.value > 0.95 &&
-					faceExplode.value < 0.03
-						? showDual.value
-						: 0
-			})
+		...Array.from(
+			{ length: MAX_PLATONIC_FACES },
+			(_, faceIdx) =>
+				new Point([0, 0, 0], {
+					name: `DualFaceCenter_${faceIdx}`,
+					role: 'secondary',
+					radius: 5.0,
+					ring: true,
+					at: () => {
+						const dualVerts = dualPolyhedron(currentPlatonicMesh()).vertices;
+						const localPt = dualVerts[Math.min(faceIdx, dualVerts.length - 1)] ?? [0, 0, 0];
+						return polySolid.transformPoint(localPt);
+					},
+					fade: () =>
+						faceIdx < currentPlatonicMesh().faces.length &&
+						solidFold.value > 0.95 &&
+						faceExplode.value < 0.03
+							? showDual.value
+							: 0
+				})
 		)
 	);
 	dualFaceCenters.presence = 0;
@@ -829,7 +824,8 @@ export function createEngineShowcase() {
 			() => {
 				const n = Math.round(polySides.value);
 				if (n === 4) return rectanglePoints(1.56, 1.56, [0, -0.32, 0]);
-				if (n === 3) return polygonPoints(regularPolygonPoints(3, 1.06, [0, -0.32, 0]).points, true);
+				if (n === 3)
+					return polygonPoints(regularPolygonPoints(3, 1.06, [0, -0.32, 0]).points, true);
 				return regularPolygonPoints(n, 1.04, [0, -0.32, 0]);
 			},
 			{ runTime: 0.8, arcAngle: 0.35, rateFunc: rushFrom }
@@ -858,10 +854,7 @@ export function createEngineShowcase() {
 			{ runTime: 0.36 }
 		)
 	);
-	scene.play(
-		restore(miniRect, { runTime: 0.34 }),
-		fadeOut(highlightFrame, { runTime: 0.3 })
-	);
+	scene.play(restore(miniRect, { runTime: 0.34 }), fadeOut(highlightFrame, { runTime: 0.3 }));
 	scene.play(transformMatching(comparisonRow, matchedRow, { runTime: 0.5 }));
 	scene.play(indicate(matchedQuad, 'positive', 1.2, { runTime: 0.34 }));
 	scene.wait(0.2);
@@ -948,7 +941,8 @@ export function createEngineShowcase() {
 			{
 				at: 0.2,
 				duration: 1.1,
-				caption: 'Rolling opposite edges turns the sheet into circular meridians × straight rulings.'
+				caption:
+					'Rolling opposite edges turns the sheet into circular meridians × straight rulings.'
 			}
 		]
 	});

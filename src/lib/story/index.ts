@@ -58,7 +58,7 @@ export function resolveTinkerControlMeta(ctrl: TinkerControl): {
 		ctrl.label ??
 		(ctrl.param.label && ctrl.param.label !== 'Parameter'
 			? ctrl.param.label
-			: primary?.name ?? 'Parameter');
+			: (primary?.name ?? 'Parameter'));
 	return { targets, label, role };
 }
 

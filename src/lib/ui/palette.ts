@@ -43,11 +43,7 @@ function parseCssColor(raw: string, fallback: Rgb): Rgb {
 	const nums = s.match(/[\d.]+/g);
 	if (nums && nums.length >= 3) {
 		const scale = s.startsWith('color(') ? 1 : 255;
-		return [
-			Number(nums[0]) / scale,
-			Number(nums[1]) / scale,
-			Number(nums[2]) / scale
-		];
+		return [Number(nums[0]) / scale, Number(nums[1]) / scale, Number(nums[2]) / scale];
 	}
 	return fallback;
 }
@@ -71,12 +67,12 @@ const SSR_DARK: Palette = {
 const SSR_PAPER: Palette = {
 	paper: [0.925, 0.969, 0.961],
 	ink: [0.027, 0.133, 0.169],
-	muted: [0.216, 0.392, 0.439],
-	accent: [0.62, 0.294, 0.0],
-	secondary: [0.0, 0.408, 0.502],
+	muted: [0.204, 0.376, 0.42],
+	accent: [0.58, 0.275, 0.0],
+	secondary: [0.0, 0.392, 0.478],
 	tertiary: [0.62, 0.082, 0.369],
-	positive: [0.039, 0.431, 0.259],
-	danger: [0.71, 0.157, 0.047]
+	positive: [0.031, 0.412, 0.243],
+	danger: [0.671, 0.145, 0.039]
 };
 
 export const DEFAULT_ENDPOINTS: ThemeEndpoints = {
@@ -149,7 +145,9 @@ export function customRoleCssVars(palette: Palette): string {
 	const parts: string[] = [];
 	for (const [key, [r, g, b]] of Object.entries(palette)) {
 		if (coreSet.has(key)) continue;
-		parts.push(`--role-${key}: rgb(${Math.round(r * 255)} ${Math.round(g * 255)} ${Math.round(b * 255)})`);
+		parts.push(
+			`--role-${key}: rgb(${Math.round(r * 255)} ${Math.round(g * 255)} ${Math.round(b * 255)})`
+		);
 	}
 	return parts.join('; ');
 }
