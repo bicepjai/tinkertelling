@@ -1,25 +1,26 @@
-# Tinkertelling Engine
+# Tinkertelling
 
-A scroll-driven visual explanation engine built on **Svelte 5**, **Anime.js v4**, and **Three.js**.
+Interactive visual-history stories you can scroll, scrub, and tinker with — built on a strict 3-layer architecture (`$lib/engine` · `$lib/story` · `$lib/ui`) so every Story authored once in TypeScript plays interactively on the web today (Desktop & Mobile) and exports cleanly to video later.
 
-The engine hides all low-level animation, timeline scrubbing, 3D rendering, SVG projection, and HUD mechanics behind a clean, Manim-inspired declarative API—so lesson authors only write **what they are teaching**.
+- **[`DESIGN.md`](./DESIGN.md):** Authoritative system block diagrams, 3-layer boundaries, `RenderTier` contract, single-shape & `Group` pivot law, and review discipline.
+- **[`AGENTS.md`](./AGENTS.md):** Authoring contract & complete public API reference for building Tinkertales.
+- **[`CLAUDE.md`](./CLAUDE.md):** Agent instructions, block-diagram communication rule, & design-first review rules.
 
-See [`DESIGN.md`](./DESIGN.md) for the full block diagram and data flow.
-
-## Run locally
+## Commands
 
 ```sh
-cd engine
 npm install
-npm run dev      # http://localhost:5200
-npm run check    # TypeScript + Svelte 5 checks
-npm run build    # Static build in engine/build/
+npm run dev      # Local dev server at http://localhost:5200
+npm test         # 3-layer boundary guard, font isolation, Actor + multi-checkpoint seek determinism sweep
+npm run check    # SvelteKit + TypeScript strict check
+npm run build    # Production static build in build/
 ```
 
-## What's inside
+## Repository Structure
 
-- **`/`** (`src/routes/+page.svelte`): Clean starting page establishing **Tinkertelling** and linking to the sample Tinkertale.
-- **`/tales/point-to-torus`** (`src/lib/scenes/dimensions-demo.svelte.ts`): Sample Tinkertale (*A point unfolds*) showing a single point transforming across 0D → 1D → loop → cylinder → blueprint wireframe → torus, with live bottom-right status, parameter sliders, and frame scrubber.
-- **`src/lib/engine/`**: Core scene director, `ValueTracker`, geometric/surface Mobjects, optional `Axes`, and Anime.js v4 timeline compiler.
-- **`src/lib/components/`**: Modular Svelte 5 stage (`Stage`, `WebGLLayer`, `VectorOverlay`), left explanation rail (`SectionTrack`), and bottom-right dock (`DockRight`, `StatusPanel`, `TinkerPanel`, `Scrubber`).
-# tinkertelling
+- **`src/lib/engine/` (`$lib/engine`):** Pure math & animation runtime wrapping **Three.js + Anime.js v4 + build-time MathJax** (`Scene`, `RenderTier`, `Param`, `Camera`, built-in `Shape`s, custom composite `Actor`s, `Curve`, `Surface`, `Solid`, `Formula`, `LiveNumber`, motion verbs, `scene.seek(ms)`, and framework-free `mountSceneWebGL`). Owns default tier transition fallbacks (`mobile` / `desktop` / `video`) while executing bespoke artist morphs. Zero `.svelte` files, zero CSS, zero fonts, zero DOM/viewport breakpoints.
+- **`src/lib/story/` (`$lib/story`):** Pure TypeScript Story contract (`defineStory`) pairing a `Scene` with ordered beats, narrative prose, interactive `TinkerControl`s, and stage `attaches` / `callouts` — zero Svelte/DOM/CSS/fonts so the same Story is Web- and Video-ready.
+- **`src/lib/ui/` (`$lib/ui`):** Interactive Web UI player (`<StoryPlayer>`, `<Deck>`, `<Beat>`, `<DockRight>`, `<Scrubber>`, `<Stage>`, `<StageAttach>`, `<Callout>`), IBM Plex typography (`src/lib/ui/typography.css`), theme palettes, and Desktop (`>= 920px`) vs. Mobile (`< 920px`) layout.
+- **`src/routes/tinkertales/<slug>/`:** Individual visual stories where artists author custom complex geometry, `Actor` rigs, and bespoke morph choreography (`scene.svelte.ts` + tale helper `.ts` modules), narrative & Tinker bindings (`story.svelte.ts`), and card layout (`ui-config.ts`).
+- **`src/routes/engine/`:** Example 9-beat interactive API reference walkthrough (`scene.svelte.ts` + `story.svelte.ts` + `ui-config.ts` + `+page.svelte`) demonstrating how every public `$lib` primitive can be called — an API showcase example, not the ceiling of story geometry.
+- **`lessons/`:** Local research workspace (gitignored; holds primary-paper notes, transcripts, and episode drafts).

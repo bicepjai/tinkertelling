@@ -1,0 +1,25 @@
+/**
+ * `$lib/ui/typography.css`
+ *
+ * Web UI font loading & typographic tokens (IBM Plex Sans + IBM Plex Mono).
+ * Strictly isolated inside `$lib/ui` — never imported by `$lib/engine` or `$lib/story`.
+ */
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/400-italic.css';
+@import '@fontsource/ibm-plex-sans/500.css';
+@import '@fontsource/ibm-plex-sans/500-italic.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-sans/700.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+:root {
+	--font-display:
+		'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif;
+	--font-body:
+		'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif;
+	--font-prose:
+		'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif;
+	--font-code: 'IBM Plex Mono', ui-monospace, monospace;
+	--font-mono: var(--font-code);
+}
