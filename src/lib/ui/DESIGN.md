@@ -84,9 +84,10 @@
   │        [Story ▶ ‹ ━━━●━━━ › 01/09]     │          │ └──────────────────┘ │
   └────────────────────────────────────────┘          │  [☷ ▶ ‹ ━━●━ › 01/09]│
                                                       └──────────────────────┘
-  * When mode="mobile" on viewport > 412px (/engine preview):
-    Deck centers a 412px phone pane (--mobile-pane-w: 412px) with dark side backdrop,
-    scoping Stage, .top-fade, Beat, DockRight, Scrubber, .lesson-footer, and [●]/[☰] inside 412px.
+  * Production auto-detects Desktop (>= 920px) vs. Mobile (< 920px) with zero toggle UI.
+  * In DEV mode (import.meta.env.DEV), +layout.svelte exposes a site-wide [ Desktop | Mobile ]
+    toggle via setSiteLayoutModeContext: selecting Mobile frames the ENTIRE website (all routes,
+    Stage, Deck, Beat, DockRight, Scrubber, top bar [●]/[☰], and footer) inside a centered 412px pane.
 ```
 
 ## 5. Theme & `paperMix` Color Pipeline

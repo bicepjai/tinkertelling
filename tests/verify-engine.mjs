@@ -1274,6 +1274,59 @@ console.log(
 			`Orphan route src/routes${routePath === '/' ? '' : routePath}/+page.svelte has no href={resolve('${routePath}')} navigation link from any other route`
 		);
 	}
+
+	// Dev-only site-wide `[ Desktop | Mobile ]` preview toggle guard:
+	// - Must live strictly in `src/routes/+layout.svelte` inside `{#if import.meta.env.DEV}` so production builds ship zero toggle UI and auto-detect real device width.
+	// - No child route (`+page.svelte`) may hardcode its own `.mode-toggle` or mutate `dataset.previewMode`.
+	const layoutRel = 'src/routes/+layout.svelte';
+	const layoutRaw = fs.readFileSync(path.join(root, layoutRel), 'utf8');
+	const layoutAst = parseSvelte(layoutRaw, { modern: true });
+	assert.ok(
+		/\bsetSiteLayoutModeContext\s*\(/.test(layoutRaw),
+		'src/routes/+layout.svelte must provide site-wide layout mode via setSiteLayoutModeContext(...)'
+	);
+	let foundDevGatedModeToggle = false;
+	const checkDevToggleAst = (node, insideDevGuard) => {
+		if (!node || typeof node !== 'object') return;
+		let nextDevGuard = insideDevGuard;
+		if (node.type === 'IfBlock' && node.test) {
+			const cond = layoutRaw.slice(node.test.start, node.test.end).trim();
+			if (cond === 'import.meta.env.DEV') nextDevGuard = true;
+		}
+		if (node.type === 'RegularElement') {
+			const classAttr = (node.attributes ?? []).find(
+				(a) => a.type === 'Attribute' && a.name === 'class'
+			);
+			const classText = classAttr ? layoutRaw.slice(classAttr.start, classAttr.end) : '';
+			if (/\bmode-toggle\b/.test(classText)) {
+				assert.equal(
+					nextDevGuard,
+					true,
+					'.mode-toggle in src/routes/+layout.svelte must be wrapped inside {#if import.meta.env.DEV}'
+				);
+				foundDevGatedModeToggle = true;
+			}
+		}
+		for (const val of Object.values(node)) {
+			if (Array.isArray(val)) val.forEach((item) => checkDevToggleAst(item, nextDevGuard));
+			else if (val && typeof val === 'object') checkDevToggleAst(val, nextDevGuard);
+		}
+	};
+	checkDevToggleAst(layoutAst.fragment, false);
+	assert.equal(
+		foundDevGatedModeToggle,
+		true,
+		'Expected dev-only .mode-toggle inside {#if import.meta.env.DEV} in src/routes/+layout.svelte'
+	);
+	for (const { file, src } of allRouteSources) {
+		const rel = path.relative(root, file).replace(/\\/g, '/');
+		if (rel === layoutRel) continue;
+		assert.equal(
+			/\bmode-toggle\b|\bdataset\.previewMode\b/.test(src),
+			false,
+			`Route ${rel} must not define a page-local .mode-toggle or dataset.previewMode (site-wide dev preview lives strictly in src/routes/+layout.svelte)`
+		);
+	}
 }
 
 const testViteCacheDir = path.join(os.tmpdir(), `tinkertelling-vite-test-${process.pid}`);

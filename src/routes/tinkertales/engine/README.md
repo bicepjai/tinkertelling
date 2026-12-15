@@ -20,7 +20,7 @@
 | [`scene.svelte.ts`](./scene.svelte.ts) | `$lib/engine` | Builds `Scene`, reactive `Param`s, `Shape`s, `Actor`, `Formula`s, `Surface`s, `Solid`s, and 9 beats of deterministic `scene.play(...)` choreography (zero DOM/CSS/UI) |
 | [`story.svelte.ts`](./story.svelte.ts) | `$lib/story` | Binds Beat narrative hooks, `TinkerControl`s (`slider`, `toggle`, `select`), `attaches`, and `callouts` via `defineStory(...)` (zero DOM/Svelte/screen zones) |
 | [`ui-config.ts`](./ui-config.ts) | `$lib/ui` | Configures per-beat Desktop (`place`) & Mobile (`mobilePlace`) Beat/Tinker card placement, `stageDim`, and attach/callout pixel `offset`s |
-| [`+page.svelte`](./+page.svelte) | `$lib/ui` | Mounts `<StoryPlayer {story} mode={activeMode} ui={engineUI} />` with the `[ Desktop \| Mobile ]` preview toggle |
+| [`+page.svelte`](./+page.svelte) | `$lib/ui` | Thin route wrapper mounting `<StoryPlayer {story} ui={engineUI} />` (inherits site-wide responsive layout & dev-mode `[ Desktop \| Mobile ]` preview from `+layout.svelte`) |
 
 ---
 

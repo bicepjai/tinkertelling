@@ -64,4 +64,30 @@
 	strong {
 		color: var(--hud-ink);
 	}
+
+	@media (max-width: 919px) {
+		:global(html:not([data-preview-mode='desktop'])) .page {
+			padding: 4.8rem 1.15rem 3rem;
+		}
+
+		:global(html:not([data-preview-mode='desktop'])) h1 {
+			font-size: clamp(1.85rem, 6.5vw, 2.35rem);
+		}
+
+		:global(html:not([data-preview-mode='desktop'])) .prose {
+			font-size: 0.98rem;
+		}
+	}
+
+	:global(html[data-preview-mode='mobile']) .page {
+		padding: 4.8rem 1.15rem 3rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) h1 {
+		font-size: 1.85rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) .prose {
+		font-size: 0.98rem;
+	}
 </style>

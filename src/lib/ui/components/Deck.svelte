@@ -19,6 +19,8 @@
 	import { page } from '$app/state';
 	import { clamp, type Scene } from '$lib/engine';
 	import {
+		getSiteLayoutModeContext,
+		isMobileLayout,
 		safeInsetsForZone,
 		setDeckContext,
 		SHELL_LAYOUT,
@@ -66,7 +68,7 @@
 
 	let {
 		scene,
-		mode = 'auto',
+		mode: propMode,
 		paperMix = 0,
 		idle = true,
 		header,
@@ -74,6 +76,9 @@
 		footer,
 		children
 	}: Props = $props();
+
+	const siteModeGetter = getSiteLayoutModeContext();
+	const mode = $derived<DeckLayoutMode>(propMode ?? siteModeGetter?.() ?? 'auto');
 
 	const beatLayouts = new SvelteMap<string, BeatLayoutMeta>();
 	// Plain non-reactive Map (read only inside Stage's debounced settle callback — never triggers effect loops!)
@@ -123,9 +128,7 @@
 		})
 	);
 
-	const isMobile = $derived(
-		mode === 'mobile' ? true : mode === 'desktop' ? false : viewportW < SHELL_LAYOUT.mobileBreakPx
-	);
+	const isMobile = $derived(isMobileLayout(mode, viewportW));
 	const effectiveW = $derived(
 		mode === 'mobile'
 			? Math.min(viewportW, SHELL_LAYOUT.mobilePanePx)

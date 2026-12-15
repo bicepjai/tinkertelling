@@ -16,7 +16,7 @@
 
 	let {
 		story,
-		mode = 'auto',
+		mode,
 		ui = {}
 	}: {
 		story: Story;

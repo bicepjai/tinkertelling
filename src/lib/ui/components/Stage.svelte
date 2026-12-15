@@ -9,7 +9,9 @@
 	import type { Palette, Scene } from '$lib/engine';
 	import {
 		getDeckContext,
+		getSiteLayoutModeContext,
 		hasDeckContext,
+		isMobileLayout,
 		setDeckContext,
 		type MathMLCacheState
 	} from '../core/deck-context.ts';
@@ -39,6 +41,7 @@
 	} = $props();
 
 	const insideDeck = hasDeckContext();
+	const siteModeGetter = getSiteLayoutModeContext();
 	if (!insideDeck) {
 		setDeckContext({
 			getScene: () => scene,
@@ -46,6 +49,12 @@
 		});
 	}
 	const deckCtx = getDeckContext();
+
+	$effect.pre(() => {
+		if (insideDeck) return;
+		const mobile = isMobileLayout(siteModeGetter?.() ?? 'auto', scene.camera.width || 1280);
+		scene.setRenderTier(mobile ? 'mobile' : 'desktop');
+	});
 
 	let stageEl: HTMLDivElement | undefined = $state();
 	let mountedPalette = $state<Palette | null>(null);

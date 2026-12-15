@@ -262,6 +262,14 @@ export const SHELL_LAYOUT = {
 	mobilePanePx: 412
 } as const;
 
+export function isMobileLayout(mode: DeckLayoutMode, widthPx: number): boolean {
+	return mode === 'mobile'
+		? true
+		: mode === 'desktop'
+			? false
+			: widthPx < SHELL_LAYOUT.mobileBreakPx;
+}
+
 function shellPadForWidth(width: number): number {
 	return Math.round(
 		Math.max(SHELL_LAYOUT.minPadPx, Math.min(SHELL_LAYOUT.maxPadPx, width * 0.015))
@@ -269,6 +277,17 @@ function shellPadForWidth(width: number): number {
 }
 
 const DECK_KEY = Symbol('tinkertelling-deck');
+const SITE_LAYOUT_MODE_KEY = Symbol('tinkertelling-site-layout-mode');
+
+export function setSiteLayoutModeContext(getMode: () => DeckLayoutMode): void {
+	setContext(SITE_LAYOUT_MODE_KEY, getMode);
+}
+
+export function getSiteLayoutModeContext(): (() => DeckLayoutMode) | undefined {
+	return hasContext(SITE_LAYOUT_MODE_KEY)
+		? getContext<() => DeckLayoutMode>(SITE_LAYOUT_MODE_KEY)
+		: undefined;
+}
 
 export function setDeckContext(value: DeckContextValue): void {
 	setContext(DECK_KEY, value);

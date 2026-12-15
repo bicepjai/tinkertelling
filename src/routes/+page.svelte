@@ -11,7 +11,7 @@
 		smooth,
 		type Vec3
 	} from '$lib/engine';
-	import { Stage } from '$lib/ui';
+	import { SHELL_LAYOUT, Stage } from '$lib/ui';
 
 	/**
 	 * Exact IEEE-754 (`N = 48`, `2^48 < 2^53`) Euler-accelerated Dirichlet `η(0.5 + it)`
@@ -131,8 +131,7 @@
 	});
 
 	let heroEl: HTMLElement | undefined = $state();
-	let heroRightPx = $state(780);
-	let heroBottomPx = $state(340);
+	let heroMeasureTick = $state(0);
 	let currentT = $state(0);
 	let zeroGlow = $state(0);
 
@@ -234,19 +233,15 @@
 
 	$effect(() => {
 		if (!heroEl) return;
-		const measureHero = () => {
-			if (!heroEl) return;
-			const rect = heroEl.getBoundingClientRect();
-			heroRightPx = rect.right;
-			heroBottomPx = rect.bottom;
+		const bumpHeroMeasure = () => {
+			heroMeasureTick += 1;
 		};
-		measureHero();
-		const ro = new ResizeObserver(measureHero);
+		const ro = new ResizeObserver(bumpHeroMeasure);
 		ro.observe(heroEl);
-		window.addEventListener('resize', measureHero, { passive: true });
+		window.addEventListener('resize', bumpHeroMeasure, { passive: true });
 		return () => {
 			ro.disconnect();
-			window.removeEventListener('resize', measureHero);
+			window.removeEventListener('resize', bumpHeroMeasure);
 		};
 	});
 
@@ -254,16 +249,21 @@
 	$effect(() => {
 		const w = heroScene.camera.width;
 		const h = heroScene.camera.height;
-		if (w >= 900) {
+		void heroMeasureTick;
+		if (!w || !h) return;
+		const rect = heroEl?.getBoundingClientRect();
+		if (w >= SHELL_LAYOUT.mobileBreakPx) {
+			const heroRight = rect ? rect.right : 780;
 			heroScene.camera.setSafeInsets({
 				top: 56,
 				right: 36,
 				bottom: 44,
-				left: Math.min(Math.max(420, w - 260), Math.round(heroRightPx + 44))
+				left: Math.min(Math.max(420, w - 260), Math.round(heroRight + 44))
 			});
 		} else {
+			const heroBottom = rect ? rect.bottom : 340;
 			heroScene.camera.setSafeInsets({
-				top: Math.min(Math.max(220, h - 220), Math.round(heroBottomPx + 20)),
+				top: Math.min(Math.max(220, h - 220), Math.round(heroBottom + 20)),
 				right: 16,
 				bottom: 28,
 				left: 16
@@ -371,21 +371,38 @@
 	}
 
 	@media (max-width: 919px) {
-		.home {
+		:global(html:not([data-preview-mode='desktop'])) .home {
 			align-items: flex-start;
 		}
 
-		.content {
+		:global(html:not([data-preview-mode='desktop'])) .content {
 			padding: 4.8rem 1.1rem 22rem;
 		}
 
-		h1 {
+		:global(html:not([data-preview-mode='desktop'])) h1 {
 			font-size: clamp(2rem, 7vw, 2.75rem);
 		}
 
-		.lede {
+		:global(html:not([data-preview-mode='desktop'])) .lede {
 			font-size: 0.96rem;
 			margin-bottom: 1.1rem;
 		}
+	}
+
+	:global(html[data-preview-mode='mobile']) .home {
+		align-items: flex-start;
+	}
+
+	:global(html[data-preview-mode='mobile']) .content {
+		padding: 4.8rem 1.1rem 22rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) h1 {
+		font-size: 2rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) .lede {
+		font-size: 0.96rem;
+		margin-bottom: 1.1rem;
 	}
 </style>

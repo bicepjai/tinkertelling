@@ -2,7 +2,12 @@
 	import '../app.css';
 	import { navigating, page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { SHELL_LAYOUT } from '$lib/ui';
+	import {
+		SHELL_LAYOUT,
+		isMobileLayout,
+		setSiteLayoutModeContext,
+		type DeckLayoutMode
+	} from '$lib/ui';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -90,12 +95,46 @@
 		page.url.pathname.startsWith(talesPrefix) && page.url.pathname !== talesPrefix
 	);
 
+	let devOverride = $state<DeckLayoutMode>('auto');
+	let winW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
+	const siteLayoutMode = $derived<DeckLayoutMode>(import.meta.env.DEV ? devOverride : 'auto');
+	const effectiveMobile = $derived(isMobileLayout(siteLayoutMode, winW));
+	const activePreviewUiMode = $derived<'mobile' | 'desktop'>(
+		effectiveMobile ? 'mobile' : 'desktop'
+	);
+	const framedMobileSite = $derived(
+		import.meta.env.DEV && siteLayoutMode === 'mobile' && winW > SHELL_LAYOUT.mobilePanePx
+	);
+
+	setSiteLayoutModeContext(() => siteLayoutMode);
+
+	$effect.pre(() => {
+		if (!import.meta.env.DEV) return;
+		const rootEl = document.documentElement;
+		rootEl.style.setProperty('--mobile-pane-w', `${SHELL_LAYOUT.mobilePanePx}px`);
+		if (devOverride === 'mobile' || devOverride === 'desktop') {
+			rootEl.dataset.previewMode = devOverride;
+		} else {
+			delete rootEl.dataset.previewMode;
+		}
+		return () => {
+			delete rootEl.dataset.previewMode;
+			rootEl.style.removeProperty('--mobile-pane-w');
+		};
+	});
+
 	let menuOpen = $state(false);
 	let menuWrapEl: HTMLDivElement | undefined = $state();
 
 	$effect(() => {
 		void page.url.pathname;
 		menuOpen = false;
+	});
+
+	$effect(() => {
+		if (!effectiveMobile && menuOpen) {
+			menuOpen = false;
+		}
 	});
 
 	function handleWindowPointerDown(e: PointerEvent) {
@@ -110,22 +149,12 @@
 			menuOpen = false;
 		}
 	}
-
-	function handleWindowResize() {
-		if (
-			window.innerWidth >= SHELL_LAYOUT.mobileBreakPx &&
-			menuOpen &&
-			document.documentElement.dataset.previewMode !== 'mobile'
-		) {
-			menuOpen = false;
-		}
-	}
 </script>
 
 <svelte:window
+	bind:innerWidth={winW}
 	onpointerdown={handleWindowPointerDown}
 	onkeydown={handleWindowKeyDown}
-	onresize={handleWindowResize}
 />
 
 <nav class={['top-bar', isLesson && 'lesson-bar']} aria-label="Site navigation">
@@ -196,6 +225,38 @@
 	</div>
 </nav>
 
+{#if framedMobileSite && !isLesson}
+	<div class="site-mobile-backdrop" aria-hidden="true"></div>
+	<div class="site-mobile-pane-bg" aria-hidden="true"></div>
+	<div class="site-mobile-pane-border" aria-hidden="true"></div>
+{/if}
+
+{#if import.meta.env.DEV}
+	<div
+		class="mode-toggle"
+		data-mode={activePreviewUiMode}
+		role="group"
+		aria-label="Dev preview layout mode"
+	>
+		<button
+			type="button"
+			class={['mode-pill', 'pill-desktop', !effectiveMobile && 'active']}
+			aria-pressed={!effectiveMobile}
+			onclick={() => (devOverride = 'desktop')}
+		>
+			Desktop
+		</button>
+		<button
+			type="button"
+			class={['mode-pill', 'pill-mobile', effectiveMobile && 'active']}
+			aria-pressed={effectiveMobile}
+			onclick={() => (devOverride = 'mobile')}
+		>
+			Mobile
+		</button>
+	</div>
+{/if}
+
 {#if devStatusBanner}
 	<div class="dev-compile-pill" role="status" aria-live="polite">
 		<span class="dev-pulse"></span>
@@ -203,7 +264,7 @@
 	</div>
 {/if}
 
-<main>
+<main class={[!isLesson && 'site-main']}>
 	{@render children()}
 </main>
 
@@ -507,45 +568,49 @@
 	}
 
 	@media (max-width: 919px) {
-		:global(html:not([data-preview-mode])) .desktop-links {
+		:global(html:not([data-preview-mode='desktop'])) .desktop-links {
 			display: none;
 		}
 
-		:global(html:not([data-preview-mode])) .burger-wrap {
+		:global(html:not([data-preview-mode='desktop'])) .burger-wrap {
 			display: block;
 		}
-	}
 
-	@media (max-width: 680px) {
-		:global(html:not([data-preview-mode])) .top-bar {
+		:global(html:not([data-preview-mode='desktop'])) .top-bar {
 			top: 0.48rem;
 			left: 0.6rem;
 			right: 0.6rem;
 			gap: 0.4rem;
 		}
 
-		:global(html:not([data-preview-mode])) .brand {
+		:global(html:not([data-preview-mode='desktop'])) .brand {
 			padding: 0.36rem 0.68rem;
 			font-size: 0.82rem;
 			gap: 0.36rem;
 		}
 
-		:global(html:not([data-preview-mode])) .lesson-bar .brand {
+		:global(html:not([data-preview-mode='desktop'])) .lesson-bar .brand {
 			padding: 0.52rem;
 		}
 
-		:global(html:not([data-preview-mode])) .lesson-bar .brand-word {
+		:global(html:not([data-preview-mode='desktop'])) .lesson-bar .brand-word {
 			display: none;
 		}
 
-		:global(html:not([data-preview-mode])) .burger-btn {
+		:global(html:not([data-preview-mode='desktop'])) .burger-btn {
 			width: 2.05rem;
 			height: 2.05rem;
 		}
 
-		.footer-inner {
+		:global(html:not([data-preview-mode='desktop'])) .footer-inner {
 			padding: 1rem;
 		}
+	}
+
+	:global(html[data-preview-mode='mobile']) {
+		--pane-width: min(100vw, var(--mobile-pane-w));
+		--pane-left: max(0px, calc(50vw - var(--mobile-pane-w) / 2));
+		--pane-right: max(0px, calc(50vw - var(--mobile-pane-w) / 2));
 	}
 
 	:global(html[data-preview-mode='mobile']) .desktop-links {
@@ -558,8 +623,8 @@
 
 	:global(html[data-preview-mode='mobile']) .top-bar {
 		top: 0.48rem;
-		left: calc(max(0px, 50vw - 206px) + 0.6rem);
-		right: calc(max(0px, 50vw - 206px) + 0.6rem);
+		left: calc(var(--pane-left, 0px) + 0.6rem);
+		right: calc(var(--pane-right, 0px) + 0.6rem);
 		gap: 0.4rem;
 	}
 
@@ -580,6 +645,107 @@
 	:global(html[data-preview-mode='mobile']) .burger-btn {
 		width: 2.05rem;
 		height: 2.05rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) main.site-main,
+	:global(html[data-preview-mode='mobile']) .site-footer {
+		position: relative;
+		z-index: 2;
+		width: var(--pane-width, 100vw);
+		margin-inline: auto;
+	}
+
+	:global(html[data-preview-mode='mobile']) .site-footer {
+		z-index: 20;
+	}
+
+	:global(html[data-preview-mode='mobile']) .footer-inner {
+		padding: 1rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) .dev-compile-pill {
+		left: calc(var(--pane-left, 0px) + 0.75rem);
+	}
+
+	.site-mobile-backdrop {
+		position: fixed;
+		inset: 0;
+		z-index: 0;
+		background: color-mix(in srgb, var(--bg-dark) 72%, black);
+		pointer-events: none;
+	}
+
+	.site-mobile-pane-bg {
+		position: fixed;
+		top: 0;
+		bottom: 0;
+		left: var(--pane-left, 0px);
+		width: var(--pane-width, 100vw);
+		z-index: 0;
+		background: var(--bg-dark);
+		pointer-events: none;
+	}
+
+	.site-mobile-pane-border {
+		position: fixed;
+		top: 0;
+		bottom: 0;
+		left: var(--pane-left, 0px);
+		width: var(--pane-width, 100vw);
+		z-index: 23;
+		border-left: 1px solid var(--hud-border);
+		border-right: 1px solid var(--hud-border);
+		box-shadow: 0 0 64px rgba(0, 0, 0, 0.35);
+		pointer-events: none;
+	}
+
+	.mode-toggle {
+		position: fixed;
+		top: 3.55rem;
+		right: var(--shell-pad, 1.5rem);
+		z-index: 44;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.18rem;
+		padding: 0.22rem;
+		border-radius: 999px;
+		background: var(--hud-bg);
+		border: 1px solid var(--hud-border);
+	}
+
+	.mode-toggle[data-mode='mobile'] {
+		top: 0.48rem;
+		right: calc(var(--pane-right, 0px) + 3.1rem);
+		padding: 0.18rem;
+	}
+
+	.mode-pill {
+		padding: 0.26rem 0.74rem;
+		border-radius: 999px;
+		border: 0;
+		background: transparent;
+		color: var(--hud-muted);
+		font-family: var(--font-body);
+		font-size: 0.74rem;
+		font-weight: 500;
+		cursor: pointer;
+		transition:
+			background 0.16s ease,
+			color 0.16s ease;
+	}
+
+	.mode-toggle[data-mode='mobile'] .mode-pill {
+		font-size: 0.68rem;
+		padding: 0.22rem 0.58rem;
+	}
+
+	.mode-pill:hover {
+		color: var(--hud-ink);
+	}
+
+	.mode-pill.active {
+		background: var(--hud-ink);
+		color: var(--bg-dark);
 	}
 	.dev-compile-pill {
 		position: fixed;

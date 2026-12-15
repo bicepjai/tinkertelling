@@ -58,4 +58,30 @@
 	.empty-note a:hover {
 		color: var(--accent);
 	}
+
+	@media (max-width: 919px) {
+		:global(html:not([data-preview-mode='desktop'])) .page {
+			padding: 4.8rem 1.15rem 3rem;
+		}
+
+		:global(html:not([data-preview-mode='desktop'])) h1 {
+			font-size: clamp(1.9rem, 6.5vw, 2.4rem);
+		}
+
+		:global(html:not([data-preview-mode='desktop'])) .lede {
+			font-size: 0.98rem;
+		}
+	}
+
+	:global(html[data-preview-mode='mobile']) .page {
+		padding: 4.8rem 1.15rem 3rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) h1 {
+		font-size: 1.9rem;
+	}
+
+	:global(html[data-preview-mode='mobile']) .lede {
+		font-size: 0.98rem;
+	}
 </style>

@@ -1680,7 +1680,7 @@ export class Shape {
 }
 
 /**
- * Compile-time `Group` excursion pivot tracker (DESIGN.md §3.3).
+ * Compile-time `Group` excursion pivot tracker (`src/lib/engine/DESIGN.md §4` · `README.md §3`).
  *
  * Captures the children's live center once when a `Group` leaves its resting scale `s0` (`1` unless
  * pre-scaled via `scaleBy` / `fitTo`) or its starting orientation (`rotSteps` net quaternion === identity),
