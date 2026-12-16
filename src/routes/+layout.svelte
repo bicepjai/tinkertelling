@@ -97,10 +97,14 @@
 
 	let devOverride = $state<DeckLayoutMode>('auto');
 	let winW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
-	const siteLayoutMode = $derived<DeckLayoutMode>(import.meta.env.DEV ? devOverride : 'auto');
-	const effectiveMobile = $derived(isMobileLayout(siteLayoutMode, winW));
+	const effectiveMobile = $derived(
+		isMobileLayout(import.meta.env.DEV ? devOverride : 'auto', winW)
+	);
 	const activePreviewUiMode = $derived<'mobile' | 'desktop'>(
 		effectiveMobile ? 'mobile' : 'desktop'
+	);
+	const siteLayoutMode = $derived<DeckLayoutMode>(
+		import.meta.env.DEV ? activePreviewUiMode : 'auto'
 	);
 	const framedMobileSite = $derived(
 		import.meta.env.DEV && siteLayoutMode === 'mobile' && winW > SHELL_LAYOUT.mobilePanePx
@@ -112,11 +116,7 @@
 		if (!import.meta.env.DEV) return;
 		const rootEl = document.documentElement;
 		rootEl.style.setProperty('--mobile-pane-w', `${SHELL_LAYOUT.mobilePanePx}px`);
-		if (devOverride === 'mobile' || devOverride === 'desktop') {
-			rootEl.dataset.previewMode = devOverride;
-		} else {
-			delete rootEl.dataset.previewMode;
-		}
+		rootEl.dataset.previewMode = activePreviewUiMode;
 		return () => {
 			delete rootEl.dataset.previewMode;
 			rootEl.style.removeProperty('--mobile-pane-w');
