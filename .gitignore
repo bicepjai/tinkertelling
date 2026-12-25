@@ -1,0 +1,8 @@
+node_modules
+/.svelte-kit
+/build
+.DS_Store
+vite.config.ts.timestamp-*
+temp/
+lessons/
+.vc/

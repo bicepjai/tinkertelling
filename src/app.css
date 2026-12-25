@@ -1,0 +1,157 @@
+@import './lib/ui/theme/typography.css';
+
+:root {
+	/* Ocean Coral deep-reef dark palette (sampled from ocean-coral.webp) */
+	--bg-dark: #071c24;
+	--ink-dark: #eef9fa;
+	--muted-dark: #7fb0bc;
+
+	/* Sunlit shallow-lagoon drafting palette (when paperMix = 1) */
+	--bg-paper: #ecf7f5;
+	--ink-paper: #07222b;
+	--muted-paper: #34606b;
+
+	/* Continuous theme mix (0 = deep reef dark, 1 = sunlit lagoon paper), driven by any lesson Param */
+	--paper-mix: 0;
+	--bg: color-mix(in srgb, var(--bg-paper) calc(var(--paper-mix) * 100%), var(--bg-dark));
+	--ink: color-mix(in srgb, var(--ink-paper) calc(var(--paper-mix) * 100%), var(--ink-dark));
+	--muted: color-mix(in srgb, var(--muted-paper) calc(var(--paper-mix) * 100%), var(--muted-dark));
+	--hairline: color-mix(in srgb, var(--ink) 16%, transparent);
+	--prose-ink: color-mix(
+		in srgb,
+		var(--prose-paper) calc(var(--paper-mix) * 100%),
+		var(--prose-dark)
+	);
+	--title-ink: color-mix(
+		in srgb,
+		var(--title-paper) calc(var(--paper-mix) * 100%),
+		var(--title-dark)
+	);
+	--role-ink: var(--ink);
+	--role-paper: var(--bg);
+	--role-muted: var(--muted);
+	--role-accent: color-mix(
+		in srgb,
+		var(--role-accent-paper) calc(var(--paper-mix) * 100%),
+		var(--role-accent-dark)
+	);
+	--role-secondary: color-mix(
+		in srgb,
+		var(--role-secondary-paper) calc(var(--paper-mix) * 100%),
+		var(--role-secondary-dark)
+	);
+	--role-tertiary: color-mix(
+		in srgb,
+		var(--role-tertiary-paper) calc(var(--paper-mix) * 100%),
+		var(--role-tertiary-dark)
+	);
+	--role-positive: color-mix(
+		in srgb,
+		var(--role-positive-paper) calc(var(--paper-mix) * 100%),
+		var(--role-positive-dark)
+	);
+	--role-danger: color-mix(
+		in srgb,
+		var(--role-danger-paper) calc(var(--paper-mix) * 100%),
+		var(--role-danger-dark)
+	);
+
+	/* Shared HUD shell grid & responsive rail width */
+	--shell-pad: clamp(0.9rem, 1.5vw, 1.5rem);
+	--rail-width: clamp(16.5rem, 23vw, 22rem);
+	--panel-radius: 10px;
+	--hud-bg: rgba(9, 34, 44, 0.92);
+	--hud-border: rgba(136, 247, 209, 0.16);
+	--hud-ink: #eef9fa;
+	--hud-muted: #7fb0bc;
+
+	/* Luminous Ocean Coral stage & dial roles (resolved into Palette for WebGL & SVG; paper roles >= 5.8:1 WCAG AA) */
+	--role-accent-dark: #ff9f2e;
+	--role-accent-paper: #944600;
+	--role-secondary-dark: #20ddf0;
+	--role-secondary-paper: #00647a;
+	--role-tertiary-dark: #eb5ca8;
+	--role-tertiary-paper: #9e155e;
+	--role-positive-dark: #4ae89c;
+	--role-positive-paper: #08693e;
+	--role-danger-dark: #ff5b36;
+	--role-danger-paper: #ab250a;
+
+	/* Convenience aliases for site chrome */
+	--accent: var(--role-accent-dark);
+	--needle: var(--role-tertiary-dark);
+
+	/* Softer editorial reading tones (#ddd on dark, #444 on light; titles a step lighter) */
+	--prose-dark: #dddddd;
+	--prose-paper: #444444;
+	--title-dark: #f0f0f0;
+	--title-paper: #222222;
+}
+
+:root[data-theme='carbon'] {
+	--bg-dark: #171616;
+	--ink-dark: #f6f4f0;
+	--muted-dark: #9c9892;
+	--bg-paper: #f2efe9;
+	--ink-paper: #171616;
+	--muted-paper: #56524d;
+	--hud-bg: rgba(28, 27, 26, 0.94);
+	--hud-border: rgba(255, 255, 255, 0.1);
+	--hud-ink: #f6f4f0;
+	--hud-muted: #9c9892;
+	--role-accent-dark: #ffbe3b;
+	--role-accent-paper: #834c00;
+	--role-secondary-dark: #3fa9ff;
+	--role-secondary-paper: #0858a1;
+	--role-tertiary-dark: #ff8a3d;
+	--role-tertiary-paper: #963905;
+	--role-positive-dark: #3be8b0;
+	--role-positive-paper: #056345;
+	--role-danger-dark: #ff4b4b;
+	--role-danger-paper: #b01b1b;
+	--needle: #ff4b4b;
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	padding: 0;
+	background: var(--bg-dark);
+	color: var(--ink-dark);
+	font-family: var(--font-body);
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3,
+h4 {
+	font-family: var(--font-display);
+	margin: 0;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	line-height: 1.15;
+}
+
+p {
+	margin: 0;
+}
+
+button,
+input,
+select {
+	font: inherit;
+	color: inherit;
+}
+
+:focus-visible {
+	outline: 2px solid var(--role-accent);
+	outline-offset: 2px;
+}
